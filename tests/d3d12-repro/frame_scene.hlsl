@@ -127,7 +127,13 @@ void main(uint3 id:SV_DispatchThreadID) {
     float3 miss=fallback[id.xy/2];
     float3 spec=fl ? lerp(miss,ideal,source_visibility()) : 0;
     float3 gi=unpack_rgb(diffuse[id.xy]);
+#if defined(BASE_ONLY)
+    actual[id.xy]=float4(base,0);
+#elif defined(FALLBACK_ONLY)
+    actual[id.xy]=float4(base+gi+(fl?miss:0),fl?miss.r-miss.g:0);
+#else
     actual[id.xy]=float4(base+gi+spec,fl ? spec.r-spec.g : 0);
+#endif
     truth[id.xy]=float4(base+gi+ideal,fl ? ideal.r-ideal.g : 0);
 }
 #endif
