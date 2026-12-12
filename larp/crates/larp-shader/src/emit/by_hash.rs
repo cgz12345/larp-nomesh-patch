@@ -805,20 +805,25 @@ mod tests {
             let decoded = crate::gfx10::decode(&bytes).unwrap();
             assert_eq!(decoded.last().unwrap().offset, r.to - r.from);
         }
-        let constant = rules[0].words[7];
-        assert_eq!(constant, rules[2].words[4]);
-        let factor = |l: f32| {
-            let b = l.to_bits();
-            f32::from_bits((b + (b >> 1)).saturating_sub(constant).max(l.recip().to_bits()))
+        let scalar = &rules[0].words[4..10];
+        assert_eq!(scalar, &rules[2].words[1..7]);
+        assert_eq!(scalar, &[0x8186_ff06, 0x4140_0000, 0x8406_8006,
+                            0x8306_ff06, 0x0100_0000, 0x8006_0607]);
+        let factor = |lux: f32| {
+            let delta = (lux.to_bits() as i32).wrapping_sub(scalar[1] as i32)
+                .clamp(0, scalar[4] as i32) as u32;
+            f32::from_bits(lux.recip().to_bits() + delta)
         };
-        for l in [1.0_f32, 2.0, 4.0, 8.0, 10.7, 12.0] {
-            assert_eq!(factor(l), l.recip());
+        for lux in [0.01_f32, 0.1, 1.0, 2.0, 4.0, 8.0, 10.7, 12.0] {
+            assert_eq!(factor(lux), lux.recip());
         }
-        assert_eq!(factor(256.0), 8.0);
-        for i in 13..=256 {
-            let l = i as f32;
-            let expected = l.recip().max(l.powf(1.5) / 512.0);
-            assert!((factor(l) / expected - 1.0).abs() < 0.082);
+        assert_eq!(factor(24.0), 2.0 / 24.0);
+        assert_eq!(factor(48.0), 4.0 / 48.0);
+        assert_eq!(factor(256.0), 4.0 / 256.0);
+        for i in 1..=65536 {
+            let lux = i as f32 / 16.0;
+            let gain = factor(lux) / lux.recip();
+            assert!((1.0..=4.0).contains(&gain), "{lux}: {gain}");
         }
     }
 
