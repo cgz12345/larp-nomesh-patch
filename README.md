@@ -6,7 +6,10 @@ Runs **[LARP](https://git.gtahub.st/gamingwithhomie69/larp)** on older D3D12 SM 
 
 ---
 
-The current release, **v0.7.1**, remains LARP-based and incorporates selected CPU, resource and shader optimizations from [Vodka](https://github.com/skuza-oss/vodka). The separate Vodka integration is still under development. See [third-party notices](THIRD-PARTY-NOTICES.md).
+> [!CAUTION]
+> **v0.7.1 has been withdrawn due to serious rendering and stability regressions.** I did not perform enough real-world gameplay testing before release, and I sincerely apologize. Please use [v0.7.0](https://github.com/cgz12345/larp-nomesh-patch/releases/tag/v0.7.0) or your last known-working version. Preserve your saves and shader caches.
+
+The current recommended release, **v0.7.0**, is LARP-based and incorporates selected optimizations from [Vodka](https://github.com/skuza-oss/vodka). The separate Vodka integration is still under development. See [third-party notices](THIRD-PARTY-NOTICES.md).
 
 ## AI-Built Project Notice & Recommended Setup Workflow
 
@@ -28,15 +31,14 @@ Please download the latest release ZIP from GitHub Releases, verify its SHA-256,
 
 ---
 
-## Latest Release — v0.7.1 (LARP)
+## Latest Release — v0.7.0 (LARP)
 
-[**Download Windows x64 ZIP**](https://github.com/cgz12345/larp-nomesh-patch/releases/download/v0.7.1/larp-nomesh-v0.7.1-win64.zip) · [Release notes](https://github.com/cgz12345/larp-nomesh-patch/releases/tag/v0.7.1) · [SHA-256 checksums](https://github.com/cgz12345/larp-nomesh-patch/releases/download/v0.7.1/SHA256SUMS.txt)
+[**Download Windows x64 ZIP**](https://github.com/cgz12345/larp-nomesh-patch/releases/download/v0.7.0/larp-nomesh-v0.7.0-win64.zip) · [Release notes](https://github.com/cgz12345/larp-nomesh-patch/releases/tag/v0.7.0) · [SHA-256 checksums](https://github.com/cgz12345/larp-nomesh-patch/releases/download/v0.7.0/SHA256SUMS.txt)
 
-- Released December 12, 2026. This is the **current official LARP-based release**, not the Vodka test build.
-- Includes legacy D3D12 barrier compatibility, cross-queue synchronization and indirect mesh handling fixes; shader/pipeline cache, memory-pressure and residency improvements; lighting and temporal-input corrections.
-- Retains FSR, DLSS, XeSS and DittoSR super-resolution options and FSR, MVFG, DittoSR and XeSS frame-generation integrations, where supported by the hardware and runtime. Intel XeSS SDK is pinned to 3.0.2. Integration does not guarantee every backend produces valid generated frames on every GPU.
-- Windows x64 build, D3D12 regression, benchmark tests and package-integrity checks passed. Physical GPU coverage is limited; the latest fixes still require community retesting. [Validated build](https://github.com/cgz12345/larp-nomesh-patch/actions/runs/48959369189) · [Publication verification](https://github.com/cgz12345/larp-nomesh-patch/actions/runs/48965115347).
-- Keep a known-working older installation and your saves/settings/cache as a fallback. Earlier releases remain available in [Releases](https://github.com/cgz12345/larp-nomesh-patch/releases).
+- v0.7.0 is the latest recommended published release; it still has known compatibility, rendering and frame-generation limitations.
+- v0.7.1 has been withdrawn following reports of crashes, severely overexposed phone/TV screens and flickering ([#13](https://github.com/cgz12345/larp-nomesh-patch/issues/13), [#55](https://github.com/cgz12345/larp-nomesh-patch/issues/55), [#57](https://github.com/cgz12345/larp-nomesh-patch/issues/57)). Do not install it for normal use.
+- Use your last working version if v0.7.0 is unstable on your hardware. Keep saves, settings and compatible caches backed up; do not mix files from different builds.
+- Built-in frame generation can still exhibit ghosting and breakup. Start with it disabled. XeSS integration is a development feature, not part of the recommended v0.7.0 package.
 
 > **What's next:** The next version may be based on Vodka rather than LARP. The separate migration needs further stability, rendering and performance work, so the next release may take some time. Thank you for your patience and detailed testing.
 
@@ -51,7 +53,7 @@ This project is experimental. Reaching gameplay does not mean that a GPU is full
 - **Performance:** In-play PSO creation and asset loading still cause stutters. Preserve compatible persistent caches, and distinguish cold-start from warm-cache performance. Older GPUs pay significant mesh-emulation and shader-translation costs. Report base FPS and frame pacing separately from generated FPS.
 - **Audio:** Quiet phone-call voices and intermittent crackling have been reported ([#13](https://github.com/cgz12345/larp-nomesh-patch/issues/13), [#42](https://github.com/cgz12345/larp-nomesh-patch/issues/42), [#48](https://github.com/cgz12345/larp-nomesh-patch/issues/48)).
 
-v0.7.1 contains targeted fixes for several of these paths; none of the remaining symptoms should be considered universally resolved without matching physical-GPU retests. Normal players should use defaults; see [the stability audit testing guide](docs/rdna1-audit-testing.md) for developer diagnostics.
+The withdrawn v0.7.1 contained attempted fixes for several of these paths, but introduced significant regressions. None of the remaining symptoms should be considered universally resolved without physical-GPU retests. Normal players should use defaults; see [the stability audit testing guide](docs/rdna1-audit-testing.md) for developer diagnostics.
 
 ---
 
@@ -60,7 +62,7 @@ v0.7.1 contains targeted fixes for several of these paths; none of the remaining
 You do **not** need Rust or Git to play. Just download the self-contained Windows release package:
 
 ### Step 1: Download & Extract
-1. Go to [**GitHub Releases (Latest)**](https://github.com/cgz12345/larp-nomesh-patch/releases/latest) and download **[`larp-nomesh-v0.7.1-win64.zip`](https://github.com/cgz12345/larp-nomesh-patch/releases/download/v0.7.1/larp-nomesh-v0.7.1-win64.zip)**. Experimental prereleases are listed separately on the [Releases page](https://github.com/cgz12345/larp-nomesh-patch/releases).
+1. Go to [**GitHub Releases (Latest)**](https://github.com/cgz12345/larp-nomesh-patch/releases/latest) and download **[`larp-nomesh-v0.7.0-win64.zip`](https://github.com/cgz12345/larp-nomesh-patch/releases/download/v0.7.0/larp-nomesh-v0.7.0-win64.zip)**. Experimental prereleases are listed separately on the [Releases page](https://github.com/cgz12345/larp-nomesh-patch/releases).
 2. Extract the entire zip into any folder, e.g. `D:\larp-nomesh\`. **Keep all subfolders intact beside `larp.exe`:**
    ```text
    D:\larp-nomesh\
@@ -72,8 +74,7 @@ You do **not** need Rust or Git to play. Just download the self-contained Window
      │     └── d3d12SDKLayers.dll     (D3D12 debug layer)
      ├── shader-replace\              (pre-compiled replacement shaders)
      ├── fidelityfx\                  (AMD FSR 3.1.6 upscaler & frame gen)
-     ├── dittosr\                    (DittoSR upscaler & optional 2x frame gen)
-     └── xess\                       (Intel XeSS SR, FG and XeLL runtimes)
+     └── dittosr\                    (DittoSR upscaler & optional 2x frame gen)
    ```
 3. Make sure the [**Microsoft Visual C++ 2015–2022 Redistributable (x64)**](https://aka.ms/vs/17/release/vc_redist.x64.exe) is installed (otherwise `larp.exe` will report missing `VCRUNTIME140.dll` / `MSVCP140.dll`).
 
@@ -84,9 +85,9 @@ You do **not** need Rust or Git to play. Just download the self-contained Window
    - For a source build or updated executable, copy the entire matching `target/shader-replace/` tree, including `no-ray/`, `heap-2097152/` and other sidecars.
    - Persistent `data\`, `cache\`, and `logs\` folders are created automatically beside `larp.exe`.
 
-### Intel XeSS SR and FG (v0.7.1)
+### Intel XeSS SR and FG (development only — not in v0.7.0)
 
-The Windows package includes the pinned Intel XeSS 3.0.2 runtime in `xess/` (`libxess.dll`, `libxess_fg.dll` and `libxell.dll`). Select **Upscaler: XeSS** in F10 (or set `upscaler=xess`); the frame generator is selected separately. A restart may be required when changing the generator. Custom SR installations may set `LARP_XESS_PATH`.
+The withdrawn v0.7.1 Windows package included the pinned Intel XeSS 3.0.2 runtime in `xess/` (`libxess.dll`, `libxess_fg.dll` and `libxell.dll`). Select **Upscaler: XeSS** in F10 (or set `upscaler=xess`); the frame generator is selected separately. A restart may be required when changing the generator. Custom SR installations may set `LARP_XESS_PATH`.
 
 XeSS FG is integrated but experimental. A status of "waiting for valid frame inputs" is not evidence of active frame generation. Unsupported hardware, missing runtime files or invalid render inputs can prevent it from running; check the overlay and logs rather than assuming generated FPS. Keep FG off for baseline testing.
 
@@ -125,7 +126,7 @@ The full package contains the dedicated `dittosr/` runtime, separate from AMD's 
 - **Recommended `F10` Balance**:
   - **Resolution**: `1920x1080` (keeps UI/text/phone sharp)
   - **Upscaler**: retain the default first; if changing it, try `fsr` Balanced/Quality or native TAA. Performance mode may flicker on some GTX 1070 setups ([#18](https://github.com/cgz12345/larp-nomesh-patch/issues/18)).
-  - **Frame Generation**: leave off for initial stability and native FPS tests; try `fsr`, `mvfg`, `ditto` or `xess` where supported only after the game is stable. If ghosting appears, turn it off again.
+  - **Frame Generation**: leave off for initial stability and native FPS tests; try `fsr`, `mvfg` or `ditto` where supported only after the game is stable. If ghosting appears, turn it off again.
   - **Texture Detail**: `default` (keep full textures if you have 12–16 GB VRAM)
 - **6 GB VRAM GPUs (e.g. GTX 1060 6 GB, RX 5600 XT)**: The streaming budget and mesh scratch pool are automatically reduced for small cards. Leave `LARP_MESH_EMU_MB` unset unless diagnosing a specific issue.
 
@@ -189,7 +190,7 @@ I only have an NVIDIA Tesla V100 locally and do not own an AMD GPU. Community su
 - **`v0.3.1+` includes two Windows-AMD pixel-shader crash fixes** ported from upstream `v1.3.0-amd-rc.2` (active by default on Windows AMD only; zero effect on NVIDIA):
   1. **`LARP_HEAP_FIRST_LANE=1`**: scalarizes uniform pixel-shader descriptor heap indices via `WaveReadLaneFirst` before view/sampler heap clamping (`amdxc64.dll` view-heap page fault fix).
   2. **`LARP_NO_LIVE_QUADS`**: defaults to the five reported failing shader hashes on Windows AMD (#6; use `all` for the full workaround); exits discarded pixels at the `discard` instead of keeping dead lanes live across 2×2 quads (`amdxc64.dll` pixel shader hang fix).
-- Because remote blind-debugging without the hardware is slow, **if you own an RDNA 1 (or Pascal) GPU, please test the current **v0.7.1** release and report back (or debug locally with AI and open a Pull Request)!**
+- Because remote blind-debugging without the hardware is slow, **if you own an RDNA 1 (or Pascal) GPU, please use your last working release and report results (or debug locally with AI and open a Pull Request)! Do not test the withdrawn v0.7.1 unless specifically investigating its regressions.**
 
 - **If you want to debug & contribute a fix**: Clone upstream LARP `f2d29fe`, apply `patches/larp-nomesh-compat.patch`, reproduce with `LARP_D3D12_DEBUG=1` + `LARP_D3D12_DRED=1`, iterate locally (with AI if helpful), export the updated patch (`git diff --binary f2d29fe..HEAD`), and open a **PR**.
 - **If you just want to share a test result** (both working runs and crashes help!): Reply to the matching issue or open a new one with your GPU model, driver version, Windows version, release tag, how far you got, and a DRED + Debug Layer log (with personal paths removed):
@@ -222,7 +223,7 @@ larp-nomesh-patch/
 
 ## Build From Source (For Developers / AI Agents)
 
-The default branch contains the LARP-based v0.7.1 release and subsequent documentation changes. For the exact released source, check out tag `v0.7.1`. The Vodka implementation is maintained separately; do not mix its source or runtime files with this package. See [development patch sequence](docs/rdna1-test.md). See [NoMesh performance and correctness benchmark](docs/nomesh-benchmark.md) for repeatable A/B testing before performance changes.
+The default branch contains post-v0.7.0 development work, including the withdrawn v0.7.1 source. For the current recommended release's exact source, check out tag `v0.7.0`. The Vodka implementation is maintained separately; do not mix its source or runtime files with this package. See [development patch sequence](docs/rdna1-test.md). See [NoMesh performance and correctness benchmark](docs/nomesh-benchmark.md) for repeatable A/B testing before performance changes.
 
 This repository now includes the **full patched LARP source tree** under [`larp/`](larp/) (based on upstream `f2d29fea48a920b608c2e750d25ebfe06e0288c2`), so you can clone, edit, build, and open PRs directly without fetching from a separate remote:
 
