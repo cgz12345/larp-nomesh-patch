@@ -4,6 +4,12 @@ This is a game-independent D3D12 fixture for the no-ray ambient pipeline. It use
 
 The Windows workflow runs the D3D12 debug layer on WARP and compares 0.8.0 against the candidate. Identical extracted HLSL skips redundant rendering. Raw RGBA32F images, timings, luminance/black-pixel metrics, and a PNG comparison are retained. The alpha channel stores red reflection contrast rather than opacity. A GPU black or nonfinite frame and D3D12 error fail the test. Temporal deltas and A/B error are diagnostics, not proof of a regression. The fixture truth uses synthetic analytic reflection, not the game's renderer.
 
+CPU geometry preview (no Direct3D or game required):
+
+```bash
+python tools/vodka-scene-lab.py preview --out scene-preview
+```
+
 A local Windows run after building `scene_lab.exe` and extracting the HLSL:
 
 ```powershell
