@@ -9,82 +9,6 @@
          Some(Role::Alpha)
      } else if is_miss(container) {
          Some(Role::Miss)
---- a/crates/larp-gpu/src/pipeline.rs
-+++ b/crates/larp-gpu/src/pipeline.rs
-@@ -62,6 +62,7 @@
-     pub(crate) hash: String,
-     /// Builds or consumes data in the title's culling chain.
-     cull: bool,
-+    ambient_role: OnceLock<Option<crate::ambient::Role>>,
-     container: Vec<u8>,
-     /// Cached [`Shader::is_builder_spilled`] result (#1700).
-     builder_spilled: OnceLock<bool>,
-@@ -71,6 +72,15 @@
-     unreplaced: OnceLock<Option<Translated>>,
-     /// A pixel program's quad mask variant ([`Shader::quad_translated`]).
-     quad: OnceLock<Option<Translated>>,
-+}
-+
-+impl Shader {
-+    pub(crate) fn ambient_role(&self) -> Option<crate::ambient::Role> {
-+        if self.stage != "compute" {
-+            return None;
-+        }
-+        *self.ambient_role.get_or_init(|| crate::ambient::role(&self.container))
-+    }
- }
- 
- impl std::fmt::Debug for Shader {
-@@ -269,6 +279,7 @@
-                 stage,
-                 hash: full.to_hex()[..16].to_owned(),
-                 cull: crate::cullfirst::on() && crate::cullfirst::of_container(stage, bytes),
-+                ambient_role: OnceLock::new(),
-                 container: bytes.to_vec(),
-                 builder_spilled: OnceLock::new(),
-                 translated: OnceLock::new(),
-@@ -706,6 +717,7 @@
-         // (not a program's hash: nothing is found by it)
-         hash: format!("{}-quad-mask", first.hash),
-         cull: false,
-+        ambient_role: OnceLock::new(),
-         container: Vec::new(),
-         builder_spilled: OnceLock::new(),
-         translated,
-@@ -1478,3 +1490,33 @@
-         rebalance(u.translated().unwrap());
-     }
- }
-+
-+
-+#[cfg(test)]
-+mod ambient_hook_tests {
-+    use super::*;
-+    use crate::ambient::Role;
-+
-+    #[test]
-+    fn ambient_dispatch_roles_identified_from_shader_containers() {
-+        for (name, expected) in [
-+            (b"CS_ScreenProbes_TemporalResolve.pdb".as_slice(), Some(Role::Resolve)),
-+            (b"CS_CacheScreenSpaceRadiance.pdb".as_slice(), Some(Role::Radiance)),
-+            (b"CS_OrdinaryMaterial.pdb".as_slice(), None),
-+        ] {
-+            let shader = Shader {
-+                stage: "compute",
-+                hash: String::new(),
-+                cull: false,
-+                ambient_role: OnceLock::new(),
-+                container: name.to_vec(),
-+                builder_spilled: OnceLock::new(),
-+                translated: OnceLock::new(),
-+                unreplaced: OnceLock::new(),
-+                quad: OnceLock::new(),
-+            };
-+            assert_eq!(shader.ambient_role(), expected);
-+            assert_eq!(shader.ambient_role(), expected);
-+        }
-+    }
-+}
 --- a/crates/larp-gpu/src/draw.rs
 +++ b/crates/larp-gpu/src/draw.rs
 @@ -5190,6 +5190,171 @@
@@ -269,3 +193,88 @@
          } else {
              inc_drawn();
          }
+--- a/crates/larp-gpu/src/pipeline.rs
++++ b/crates/larp-gpu/src/pipeline.rs
+@@ -62,6 +62,7 @@
+     pub(crate) hash: String,
+     /// Builds or consumes data in the title's culling chain.
+     cull: bool,
++    ambient_role: OnceLock<Option<crate::ambient::Role>>,
+     container: Vec<u8>,
+     /// Cached [`Shader::is_builder_spilled`] result (#1700).
+     builder_spilled: OnceLock<bool>,
+@@ -71,6 +72,15 @@
+     unreplaced: OnceLock<Option<Translated>>,
+     /// A pixel program's quad mask variant ([`Shader::quad_translated`]).
+     quad: OnceLock<Option<Translated>>,
++}
++
++impl Shader {
++    pub(crate) fn ambient_role(&self) -> Option<crate::ambient::Role> {
++        if self.stage != "compute" {
++            return None;
++        }
++        *self.ambient_role.get_or_init(|| crate::ambient::role(&self.container))
++    }
+ }
+ 
+ impl std::fmt::Debug for Shader {
+@@ -269,6 +279,7 @@
+                 stage,
+                 hash: full.to_hex()[..16].to_owned(),
+                 cull: crate::cullfirst::on() && crate::cullfirst::of_container(stage, bytes),
++                ambient_role: OnceLock::new(),
+                 container: bytes.to_vec(),
+                 builder_spilled: OnceLock::new(),
+                 translated: OnceLock::new(),
+@@ -706,6 +717,7 @@
+         // (not a program's hash: nothing is found by it)
+         hash: format!("{}-quad-mask", first.hash),
+         cull: false,
++        ambient_role: OnceLock::new(),
+         container: Vec::new(),
+         builder_spilled: OnceLock::new(),
+         translated,
+@@ -1410,7 +1422,7 @@
+         let _ = translated.set(normal);
+         let quad_lock = OnceLock::new();
+         let _ = quad_lock.set(quad);
+-        Shader { stage, hash: "0123456789abcdef".to_owned(), cull: false, container: container.to_vec(), builder_spilled: OnceLock::new(), translated, unreplaced: OnceLock::new(), quad: quad_lock }
++        Shader { stage, hash: "0123456789abcdef".to_owned(), cull: false, container: container.to_vec(), builder_spilled: OnceLock::new(), ambient_role: OnceLock::new(), translated, unreplaced: OnceLock::new(), quad: quad_lock }
+     }
+     fn rebalance(t: &Translated) {
+         if let Some(bytes) = t.dxil.lock().unwrap().take() {
+@@ -1478,3 +1490,33 @@
+         rebalance(u.translated().unwrap());
+     }
+ }
++
++
++#[cfg(test)]
++mod ambient_hook_tests {
++    use super::*;
++    use crate::ambient::Role;
++
++    #[test]
++    fn ambient_dispatch_roles_identified_from_shader_containers() {
++        for (name, expected) in [
++            (b"CS_ScreenProbes_TemporalResolve.pdb".as_slice(), Some(Role::Resolve)),
++            (b"CS_CacheScreenSpaceRadiance.pdb".as_slice(), Some(Role::Radiance)),
++            (b"CS_OrdinaryMaterial.pdb".as_slice(), None),
++        ] {
++            let shader = Shader {
++                stage: "compute",
++                hash: String::new(),
++                cull: false,
++                ambient_role: OnceLock::new(),
++                container: name.to_vec(),
++                builder_spilled: OnceLock::new(),
++                translated: OnceLock::new(),
++                unreplaced: OnceLock::new(),
++                quad: OnceLock::new(),
++            };
++            assert_eq!(shader.ambient_role(), expected);
++            assert_eq!(shader.ambient_role(), expected);
++        }
++    }
++}
