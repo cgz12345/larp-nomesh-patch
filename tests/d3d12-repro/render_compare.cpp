@@ -627,6 +627,7 @@ static int irradiance_miss_test(ID3D12Device* dev, ID3D12InfoQueue* info) {
     return 0;
 }
 #include "frame_pipeline.inc"
+#include "postprocess_fixture.inc"
 int main(int argc, char** argv) {
     try {
         ComPtr<ID3D12Debug> debug;
@@ -644,6 +645,7 @@ int main(int argc, char** argv) {
         check(D3D12CreateDevice(warp.Get(), D3D_FEATURE_LEVEL_12_0, IID_PPV_ARGS(&dev)), "WARP device");
         ComPtr<ID3D12InfoQueue> info;
         check(dev.As(&info), "info queue");
+        if (argc == 6 && std::strcmp(argv[1], "--postprocess") == 0) return postprocess_fixture(dev.Get(), info.Get(), argv[2], argv[3], argv[4], argv[5]);
         if (argc == 7 && std::strcmp(argv[1], "--frame") == 0) return frame_pipeline_test(dev.Get(), info.Get(), argv[2], argv[3], std::stoul(argv[4]), std::stoul(argv[5]));
         if (argc == 2 && std::strcmp(argv[1], "--compact") == 0) return compact_test(dev.Get(), info.Get());
         if (argc == 2 && std::strcmp(argv[1], "--ambient") == 0) return ambient_history_test(dev.Get(), info.Get());

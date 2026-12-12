@@ -1,0 +1,88 @@
+name: Vodka native postprocess lab
+on:
+  push:
+    branches: [scene-render-lab]
+    paths:
+      - '.github/workflows/vodka-postprocess-lab.yml'
+      - 'tests/d3d12-repro/postprocess_*'
+      - 'tests/d3d12-repro/experimental/postprocess-guard.patch'
+      - 'tools/vodka-postprocess-lab.py'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  postprocess-warp:
+    runs-on: windows-2025
+    timeout-minutes: 20
+    steps:
+      - run: git config --global core.autocrlf false
+      - uses: actions/checkout@v4
+      - name: Materialize released shaders
+        shell: pwsh
+        run: |
+          python -m pip install numpy pillow
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          git init vodka-base
+          git -C vodka-base config core.autocrlf false
+          git -C vodka-base fetch --depth=1 https://github.com/skuza-oss/vodka.git 8c65543e1b02bdb7c3c84e28a6f285f5685c7121
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          git -C vodka-base checkout --detach FETCH_HEAD
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          python tools/prepare-vodka-port.py --vodka vodka-base --out candidate-src --ledger candidate-ledger.json
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          python tools/vodka-scene-lab.py extract candidate-src ambient.hlsl
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $shader = 'candidate-src/shaders/replace/7c649c422f6208e4.pixel.hlsl'
+          Copy-Item $shader baseline-post.hlsl
+          $patch = (Resolve-Path tests/d3d12-repro/experimental/postprocess-guard.patch).Path
+          git -C candidate-src init -q
+          git -C candidate-src apply --check $patch
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          git -C candidate-src apply $patch
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          Copy-Item $shader guarded-post.hlsl
+      - name: Build native offline renderer
+        shell: pwsh
+        run: |
+          nuget install Microsoft.Direct3D.D3D12 -Version 1.620.2 -OutputDirectory packages -NonInteractive
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $sdk = Resolve-Path packages/Microsoft.Direct3D.D3D12.1.620.2/build/native
+          New-Item -ItemType Directory -Force D3D12 | Out-Null
+          Copy-Item "$sdk/bin/x64/D3D12Core.dll", "$sdk/bin/x64/d3d12SDKLayers.dll" D3D12/
+          $vs = & "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe" -latest -products '*' -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath
+          if (-not $vs) { throw 'MSVC unavailable' }
+          $command = 'call "{0}\Common7\Tools\VsDevCmd.bat" -arch=x64 && cl /nologo /O2 /std:c++17 /EHsc /W4 /I"{1}\include" tests\d3d12-repro\render_compare.cpp /Fe:scene_lab.exe /link d3d12.lib dxgi.lib d3dcompiler.lib' -f $vs,$sdk
+          cmd /d /c $command
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - name: Compile actual postprocess pixel shaders
+        shell: pwsh
+        run: |
+          $dxc = Get-ChildItem "${env:ProgramFiles(x86)}\Windows Kits\10\bin\*\x64\dxc.exe" | Sort-Object FullName -Descending | Select-Object -First 1
+          if (-not $dxc) { throw 'DXC unavailable' }
+          & $dxc.FullName -T vs_6_6 -HV 2021 -E main -Fo post-vs.dxil tests/d3d12-repro/postprocess_vs.hlsl
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          & $dxc.FullName -T ps_6_6 -HV 2021 -E main -Fo baseline-post.dxil baseline-post.hlsl
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          & $dxc.FullName -T ps_6_6 -HV 2021 -E main -Fo guarded-post.dxil guarded-post.hlsl
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - name: Render and compare
+        shell: pwsh
+        run: |
+          $env:LARP_FIXTURE_INDOOR = '1'
+          & .\scene_lab.exe --frame ambient.hlsl room 256 144 warp
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          & .\scene_lab.exe --postprocess post-vs.dxil baseline-post.dxil room.actual.bin baseline-post.bin
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          & .\scene_lab.exe --postprocess post-vs.dxil guarded-post.dxil room.actual.bin guarded-post.bin
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          python tools/vodka-postprocess-lab.py room.actual.bin baseline-post.bin guarded-post.bin postprocess-results
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: vodka-postprocess-results
+          path: |
+            postprocess-results/
+            baseline-post.bin
+            guarded-post.bin
+          if-no-files-found: warn

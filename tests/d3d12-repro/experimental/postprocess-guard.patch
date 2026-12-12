@@ -1,0 +1,131 @@
+--- a/shaders/replace/7c649c422f6208e4.pixel.hlsl
++++ b/shaders/replace/7c649c422f6208e4.pixel.hlsl
+@@ -68,6 +68,17 @@
+ #define CB2(off) asfloat(cb.Load2(min(cbBase + (off##u), RAW_MAX_OFFSET)))
+ #define CB1(off) asfloat(cb.Load(min(cbBase + (off##u), RAW_MAX_OFFSET)))
+ 
++float legacy_mul(float a, float b)
++{
++    precise float product = a * b;
++    return (a == 0.0f || b == 0.0f) ? 0.0f : product;
++}
++
++float3 legacy_mul3(float3 a, float3 b)
++{
++    return float3(legacy_mul(a.x, b.x), legacy_mul(a.y, b.y), legacy_mul(a.z, b.z));
++}
++
+ float med3(float x, float a, float b)
+ {
+     return clamp(x, min(a, b), max(a, b));
+@@ -131,8 +142,8 @@
+     float3 t20 = lutParamTex.Load(int3(2, 0, 0)).rgb;
+     float3 t30 = lutParamTex.Load(int3(3, 0, 0)).rgb;
+ 
+-    float tY0 = saturate(r290.w + saturate(r2c0.y * uv.y));
+-    float tY1 = saturate(saturate(r2c0.x * saturate(uv.y - r2a0.w)) - r2b0.w);
++    float tY0 = saturate(r290.w + saturate(legacy_mul(r2c0.y, uv.y)));
++    float tY1 = saturate(saturate(legacy_mul(r2c0.x, saturate(uv.y - r2a0.w))) - r2b0.w);
+     float3 yA = max(cb320, mad(r2c0.z, t20.x, r290.xyz));
+     float3 yB = max(cb320, mad(r2c0.w, t20.y, r2a0.xyz));
+     float3 yC = max(cb320, mad(r2d0.x, t20.z, r2b0.xyz));
+@@ -141,8 +152,8 @@
+     float3 yHigh = mad(yC - yMid, tY1, yMid);
+     float3 gradY = mad(yHigh - yLow, uv.y, yLow);
+ 
+-    float tX0 = saturate(r2e0.x + saturate(r300.z * uv.x));
+-    float tX1 = saturate(saturate(r300.y * saturate(uv.x - r2f0.x)) - r300.x);
++    float tX0 = saturate(r2e0.x + saturate(legacy_mul(r300.z, uv.x)));
++    float tX1 = saturate(saturate(legacy_mul(r300.y, saturate(uv.x - r2f0.x))) - r300.x);
+     float3 xA = max(cb320, mad(r300.w, t30.x, r2d0.yzw));
+     float3 xB = max(cb320, mad(r310.x, t30.y, r2e0.yzw));
+     float3 xC = max(cb320, mad(r310.y, t30.z, r2f0.yzw));
+@@ -151,7 +162,7 @@
+     float3 xHigh = mad(xC - xMid, tX1, xMid);
+     float3 gradX = mad(xHigh - xLow, uv.x, xLow);
+ 
+-    float3 color = (gradY * sceneRGB) * gradX;
++    float3 color = legacy_mul3(legacy_mul3(gradY, sceneRGB), gradX);
+ 
+     // Vignette falloff (row 0x260) and optional blur/bloom pre-blend (row 0x50).
+     const float2 r050 = CB2(80);
+@@ -192,7 +203,7 @@
+     uint expWord = table_word(tabA, 128u);
+     ByteAddressBuffer expBuf = ResourceDescriptorHeap[min(expWord, NULL_VIEW_SLOT)];
+     const float expScale = asfloat(expBuf.Load(raw_shift(expWord)));
+-    color *= expScale;
++    color = legacy_mul3(color, expScale.xxx);
+ 
+     const float luma = mad(0.07209999859333038330078125f, color.b,
+                            mad(0.2125000059604644775390625f, color.r,
+@@ -260,8 +271,8 @@
+         Texture2D<float4> bloomTex = ResourceDescriptorHeap[view_slot(tabB, 1248u)];
+         float3 bloomRGB = bloomTex.Sample(s2, bloomUV).rgb;
+ 
+-        color = mad(r040.x, expScale * bloomRGB, localExp * color);
+-        color = max(color * inp.tc0.z, 0.0f);
++        color = mad(r040.x, legacy_mul3(bloomRGB, expScale.xxx), legacy_mul3(color, localExp.xxx));
++        color = max(legacy_mul3(color, inp.tc0.zzz), 0.0f);
+ 
+         // Optional pivot power curve (r520.y != 0).
+         [branch]
+@@ -275,7 +286,9 @@
+             }
+             else
+             {
+-                color = r520.x * exp2(p * log2(color * rcp(r520.x)));
++                float pivotInv = rcp(r520.x);
++                float3 pivotLog = log2(legacy_mul3(color, pivotInv.xxx));
++                color = legacy_mul3(r520.xxx, exp2(legacy_mul3(p.xxx, pivotLog)));
+             }
+         }
+ 
+@@ -312,7 +325,7 @@
+             float2 depthProj = CB2(8);
+             Texture2D<float4> depthTex = ResourceDescriptorHeap[view_slot(tabB, 1024u)];
+             float rawDepth = depthTex.SampleLevel(s0, uv, 0.0f).x;
+-            float linDepth = depthProj.x * rcp((depthProj.y + 1.0f) - rawDepth);
++            float linDepth = legacy_mul(depthProj.x, rcp((depthProj.y + 1.0f) - rawDepth));
+ 
+             Texture3D<float4> lut3d2 = ResourceDescriptorHeap[view_slot(tabB, 768u)];
+             float3 lut2 = lut3d2.SampleLevel(s1, mad(0.96969699859619140625f, color, 0.01515151560306549072265625f), 0.0f).rgb;
+@@ -378,7 +391,7 @@
+         if ((asuint(expWeights.x) | asuint(expWeights.y)) != 0u)
+         {
+             Texture2D<float4> avgTex = ResourceDescriptorHeap[view_slot(tabB, 256u)];
+-            float3 avgRGB = avgTex.Sample(s1, uv).rgb * expScale;
++            float3 avgRGB = legacy_mul3(avgTex.Sample(s1, uv).rgb, expScale.xxx);
+             float avgLuma = mad(0.07209999859333038330078125f, avgRGB.b,
+                                 mad(0.2125000059604644775390625f, avgRGB.r,
+                                     0.7153999805450439453125f * avgRGB.g));
+@@ -391,8 +404,8 @@
+             if (useAutoExpLut)
+             {
+                 float4 r400 = CB4(1024);
+-                float logA = log2(r400.x * rcp(max(9.9999999747524270787835121154785e-07f, avgLuma)));
+-                float logP = log2(r400.x * rcp(max(9.9999999747524270787835121154785e-07f, luma)));
++                float logA = log2(legacy_mul(r400.x, rcp(max(9.9999999747524270787835121154785e-07f, avgLuma))));
++                float logP = log2(legacy_mul(r400.x, rcp(max(9.9999999747524270787835121154785e-07f, luma))));
+                 [branch]
+                 if (asuint(r400.w) == 0u)
+                 {
+@@ -433,7 +446,7 @@
+         Buffer<float4> filmBuf = ResourceDescriptorHeap[view_slot(tabB, 32u)];
+         float3 b0 = filmBuf.Load(0u).xyz;
+         float4 b1 = filmBuf.Load(1u);
+-        float3 c = max(color * autoExp, 0.0f);
++        float3 c = max(legacy_mul3(color, autoExp.xxx), 0.0f);
+         float3 num = mad(mad(c, b0.x, b1.x), c, b1.y);
+         float3 den = mad(mad(c, b0.x, b0.y), c, b1.z);
+         color = saturate(mad(num, rcp(den), -b1.w) * b0.z);
+@@ -476,8 +489,8 @@
+     {
+         // Bytes +44..+59: .x = linSlope (0x2c), .y = gammaExp (0x30), .z = gammaScale (0x34), .w = gammaBias (0x38).
+         float4 srgb = asfloat(cb500.Load4(min(cb500Base + 44u, RAW_MAX_OFFSET)));
+-        float3 linPart = srgb.x * color;
+-        float3 powPart = mad(exp2(srgb.y * log2(color)), srgb.z, -srgb.w);
++        float3 linPart = legacy_mul3(srgb.xxx, color);
++        float3 powPart = mad(exp2(legacy_mul3(srgb.yyy, log2(color))), srgb.z, -srgb.w);
+         color = select(color < 0.003130800090730190277099609375f, linPart, powPart);
+     }
+ 
