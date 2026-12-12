@@ -1,0 +1,82 @@
+diff --git a/crates/larp-shader/src/emit/by_hash.rs b/crates/larp-shader/src/emit/by_hash.rs
+--- a/crates/larp-shader/src/emit/by_hash.rs
++++ b/crates/larp-shader/src/emit/by_hash.rs
+@@ -702,20 +702,25 @@
+             let decoded = crate::gfx10::decode(&bytes).unwrap();
+             assert_eq!(decoded.last().unwrap().offset, r.to - r.from);
+         }
+-        let constant = rules[0].words[7];
+-        assert_eq!(constant, rules[2].words[4]);
+-        let factor = |l: f32| {
+-            let b = l.to_bits();
+-            f32::from_bits((b + (b >> 1)).saturating_sub(constant).max(l.recip().to_bits()))
++        let scalar = &rules[0].words[4..10];
++        assert_eq!(scalar, &rules[2].words[1..7]);
++        assert_eq!(scalar, &[0x8186_ff06, 0x4140_0000, 0x8406_8006,
++                            0x8306_ff06, 0x0100_0000, 0x8006_0607]);
++        let factor = |lux: f32| {
++            let delta = (lux.to_bits() as i32).wrapping_sub(scalar[1] as i32)
++                .clamp(0, scalar[4] as i32) as u32;
++            f32::from_bits(lux.recip().to_bits() + delta)
+         };
+-        for l in [1.0_f32, 2.0, 4.0, 8.0, 10.7, 12.0] {
+-            assert_eq!(factor(l), l.recip());
++        for lux in [0.01_f32, 0.1, 1.0, 2.0, 4.0, 8.0, 10.7, 12.0] {
++            assert_eq!(factor(lux), lux.recip());
+         }
+-        assert_eq!(factor(256.0), 8.0);
+-        for i in 13..=256 {
+-            let l = i as f32;
+-            let expected = l.recip().max(l.powf(1.5) / 512.0);
+-            assert!((factor(l) / expected - 1.0).abs() < 0.082);
++        assert_eq!(factor(24.0), 2.0 / 24.0);
++        assert_eq!(factor(48.0), 4.0 / 48.0);
++        assert_eq!(factor(256.0), 4.0 / 256.0);
++        for i in 1..=65536 {
++            let lux = i as f32 / 16.0;
++            let gain = factor(lux) / lux.recip();
++            assert!((1.0..=4.0).contains(&gain), "{lux}: {gain}");
+         }
+     }
+ 
+diff --git a/crates/larp-shader/src/emit/by_hash/code.rs b/crates/larp-shader/src/emit/by_hash/code.rs
+--- a/crates/larp-shader/src/emit/by_hash/code.rs
++++ b/crates/larp-shader/src/emit/by_hash/code.rs
+@@ -945,12 +945,12 @@
+             0xFA00_0000,
+             0x7E38_0284,
+             0xBF8C_C07F,
+-            0x9009_8106,
+-            0x8006_0906,
+-            0x8086_FF06,
+-            0x2440_0000,
+-            0x8506_0680,
+-            0x8486_0706,
++            0x8186_FF06,
++            0x4140_0000,
++            0x8406_8006,
++            0x8306_FF06,
++            0x0100_0000,
++            0x8006_0607,
+             0x0E20_2606,
+             0x0E22_2806,
+             0x0E24_2C06,
+@@ -975,12 +975,12 @@
+         every_host: true,
+         words: &[
+             0xBF8C_C07F,
+-            0x9009_8106,
+-            0x8006_0906,
+-            0x8086_FF06,
+-            0x2440_0000,
+-            0x8506_0680,
+-            0x8486_0706,
++            0x8186_FF06,
++            0x4140_0000,
++            0x8406_8006,
++            0x8306_FF06,
++            0x0100_0000,
++            0x8006_0607,
+             0x0E26_2606,
+             0x0E28_2806,
+             0x0E2C_2C06,
