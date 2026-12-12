@@ -34,6 +34,7 @@ static int frame_pipeline_test(ID3D12Device* dev, ID3D12InfoQueue* info, const c
     std::string raise_def="RAISE\n#define AO_TAPS "+std::to_string(taps);
     if(fast)raise_def+="\n#define PROBE_Z_CACHE\n#define FAST_RESOLVE";
     if(complex_scene)fixture="#define COMPLEX_SCENE\n"+fixture;
+    if(GetEnvironmentVariableA("LARP_FIXTURE_INDOOR",nullptr,0)!=0)fixture="#define INDOOR_SCENE\n"+fixture;
     std::string gather_def="GATHER";
     if(coherent)gather_def+="\n#define COHERENT_GATHER";
     if(probes!=80)gather_def+="\n#define PERF_PROBES "+std::to_string(probes);

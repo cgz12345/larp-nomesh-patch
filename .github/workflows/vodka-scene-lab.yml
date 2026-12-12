@@ -1,0 +1,85 @@
+name: Vodka indoor rendering lab
+on:
+  push:
+    branches: [scene-render-lab]
+    paths:
+      - '.github/workflows/vodka-scene-lab.yml'
+      - 'tests/d3d12-repro/frame_*'
+      - 'tools/vodka-scene-lab.py'
+      - 'vodka-port/**'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  indoor-warp:
+    runs-on: windows-2025
+    timeout-minutes: 25
+    steps:
+      - run: git config --global core.autocrlf false
+      - uses: actions/checkout@v4
+      - uses: actions/checkout@v4
+        with:
+          ref: ce77f9d5e712083d96e981d56d23b5dea43ae8be
+          path: release080
+      - name: Prepare exact release sources
+        shell: pwsh
+        run: |
+          python -m pip install numpy pillow
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          git init vodka-base
+          git -C vodka-base config core.autocrlf false
+          git -C vodka-base fetch --depth=1 https://github.com/skuza-oss/vodka.git 8c65543e1b02bdb7c3c84e28a6f285f5685c7121
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          git -C vodka-base checkout --detach FETCH_HEAD
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          python release080/tools/prepare-vodka-port.py --vodka vodka-base --out baseline-src --ledger baseline-ledger.json
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          python tools/prepare-vodka-port.py --vodka vodka-base --out candidate-src --ledger candidate-ledger.json
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          python tools/vodka-scene-lab.py extract baseline-src baseline.hlsl
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          python tools/vodka-scene-lab.py extract candidate-src candidate.hlsl
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - name: Build native offline renderer
+        shell: pwsh
+        run: |
+          nuget install Microsoft.Direct3D.D3D12 -Version 1.620.2 -OutputDirectory packages -NonInteractive
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $sdk = Resolve-Path packages/Microsoft.Direct3D.D3D12.1.620.2/build/native
+          New-Item -ItemType Directory -Force D3D12 | Out-Null
+          Copy-Item "$sdk/bin/x64/D3D12Core.dll", "$sdk/bin/x64/d3d12SDKLayers.dll" D3D12/
+          $vs = & "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe" -latest -products '*' -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath
+          if (-not $vs) { throw 'MSVC unavailable' }
+          $command = 'call "{0}\Common7\Tools\VsDevCmd.bat" -arch=x64 && cl /nologo /O2 /std:c++17 /EHsc /W4 /I"{1}\include" tests\d3d12-repro\render_compare.cpp /Fe:scene_lab.exe /link d3d12.lib dxgi.lib d3dcompiler.lib' -f $vs,$sdk
+          cmd /d /c $command
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - name: Render 32 indoor frames with actual ambient passes
+        shell: pwsh
+        run: |
+          $env:LARP_FIXTURE_INDOOR = '1'
+          & .\scene_lab.exe --frame baseline.hlsl baseline 256 144 warp
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          if ((Get-FileHash baseline.hlsl).Hash -eq (Get-FileHash candidate.hlsl).Hash) {
+            Write-Host 'Exact ambient source is identical; reusing deterministic baseline frames instead of redundant WARP execution.'
+            foreach ($suffix in @('.csv','.actual.bin','.truth.bin')) { Copy-Item "baseline$suffix" "candidate$suffix" }
+          } else {
+            & .\scene_lab.exe --frame candidate.hlsl candidate 256 144 warp
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          }
+          python tools/vodka-scene-lab.py report baseline.actual.bin candidate.actual.bin --out scene-results
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          python tools/frame-pipeline-report.py --baseline baseline.csv --candidate candidate.csv --output scene-results/lighting.json
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: vodka-indoor-scene
+          path: |
+            scene-results/
+            baseline.csv
+            candidate.csv
+            baseline.actual.bin
+            candidate.actual.bin
+            baseline.truth.bin
+            candidate.truth.bin
+          if-no-files-found: warn

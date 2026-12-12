@@ -12,7 +12,7 @@ float3 ray(uint2 p) {
     float2 ndc = (float2(p)+0.5)/float2(width,height)*2-1;
     return camera_forward.xyz + ndc.x*camera_tan*camera_aspect*camera_right.xyz - ndc.y*camera_tan*camera_up.xyz;
 }
-#ifdef COMPLEX_SCENE
+#if defined(COMPLEX_SCENE) || defined(INDOOR_SCENE)
 float box_hit(float3 o,float3 r,float3 low,float3 high) {
     float3 safe=float3(abs(r.x)<1e-6?1e-6:r.x,abs(r.y)<1e-6?1e-6:r.y,abs(r.z)<1e-6?1e-6:r.z);
     float3 a=(low-o)/safe,b=(high-o)/safe;
@@ -35,11 +35,32 @@ float3 hit(uint2 p, out float z, out bool floor_hit, out bool source) {
                     box_hit(camera_at.xyz,r,float3(4,0,4.2),float3(4.6,1.8,5.2)));
     if(block<z){z=block;floor_hit=false;source=false;}
 #endif
+#ifdef INDOOR_SCENE
+    float side = r.x > 0.001 ? (5.0-camera_at.x)/r.x : r.x < -0.001 ? (-5.0-camera_at.x)/r.x : 1000;
+    float ceiling = r.y > 0.001 ? (3.3-camera_at.y)/r.y : 1000;
+    float back = r.z < -0.001 ? (-2.0-camera_at.z)/r.z : 1000;
+    float furniture = min(box_hit(camera_at.xyz,r,float3(-3.1,0,3.0),float3(-1.0,0.8,5.1)),
+                          box_hit(camera_at.xyz,r,float3(4.15,0,5.3),float3(4.65,1.9,7.6)));
+    float other = min(min(side, ceiling), min(back, furniture));
+    if(other < z){z=other;floor_hit=false;source=false;}
+#endif
     return camera_at.xyz+r*z;
 }
 float3 surface_radiance(float3 p,bool fl,bool src) {
     if(src)return emission;
-#ifdef COMPLEX_SCENE
+#ifdef INDOOR_SCENE
+    float checker=frac(floor(p.x*1.4)*.5+floor(p.z*1.4)*.5)*2;
+    float3 base=fl?lerp(float3(.11,.078,.043),float3(.049,.035,.026),checker):float3(.12,.135,.152);
+    bool window=abs(p.z-8.0)<.015 && p.x>-3.5 && p.x<-1.4 && p.y>1.2 && p.y<2.65;
+    if(window){
+        bool mullion=abs(p.x+2.45)<.035 || abs(p.y-1.925)<.035;
+        return mullion?float3(.045,.045,.04):float3(.24,.35,.56);
+    }
+    if(p.y<.805 && p.x>-3.11 && p.x<-0.99 && p.z>2.99 && p.z<5.11)base=float3(.028,.08,.105);
+    if(p.x>4.14 && p.x<4.66 && p.z>5.29 && p.z<7.61)base=float3(.14,.072,.036);
+    float falloff=0.15+0.85/(1.0+dot(p-lamp,p-lamp)*.12);
+    return base*falloff;
+#elif defined(COMPLEX_SCENE)
     float stripe=step(.5,frac(p.x*.8+p.z*.18));
     float checker=frac(floor(p.x*1.1)*.5+floor(p.z*1.1)*.5)*2;
     float3 warm=float3(.13,.085,.05),cool=float3(.033,.068,.14);
