@@ -12,7 +12,7 @@ static int postprocess_fixture(ID3D12Device* dev, ID3D12InfoQueue* info, const c
     D3D12_STATIC_SAMPLER_DESC samplers[3]{};
     for(UINT i=0;i<3;++i) {
         auto &s=samplers[i];
-        s.Filter=D3D12_FILTER_MIN_MAG_MIP_POINT;
+        s.Filter=D3D12_FILTER_MIN_MAG_MIP_LINEAR;
         s.AddressU=s.AddressV=s.AddressW=D3D12_TEXTURE_ADDRESS_MODE_CLAMP;
         s.MaxAnisotropy=1; s.ComparisonFunc=D3D12_COMPARISON_FUNC_ALWAYS;
         s.MaxLOD=D3D12_FLOAT32_MAX; s.ShaderRegister=i;
@@ -43,7 +43,7 @@ static int postprocess_fixture(ID3D12Device* dev, ID3D12InfoQueue* info, const c
     ComPtr<ID3D12PipelineState> pipeline;
     check(dev->CreateGraphicsPipelineState(&p,IID_PPV_ARGS(&pipeline)),"post PSO");
     D3D12_DESCRIPTOR_HEAP_DESC hd{};
-    hd.Type=D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV; hd.NumDescriptors=8; hd.Flags=D3D12_DESCRIPTOR_HEAP_FLAG_SHADER_VISIBLE;
+    hd.Type=D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV; hd.NumDescriptors=13; hd.Flags=D3D12_DESCRIPTOR_HEAP_FLAG_SHADER_VISIBLE;
     ComPtr<ID3D12DescriptorHeap> heap,rtvHeap;
     check(dev->CreateDescriptorHeap(&hd,IID_PPV_ARGS(&heap)),"post descriptor heap");
     hd.Type=D3D12_DESCRIPTOR_HEAP_TYPE_RTV; hd.NumDescriptors=1; hd.Flags=D3D12_DESCRIPTOR_HEAP_FLAG_NONE;
@@ -67,8 +67,11 @@ static int postprocess_fixture(ID3D12Device* dev, ID3D12InfoQueue* info, const c
     tables[128/32]=3; tables[192/32]=4; tables[672/32]=5;
     tables[(tabB+1344)/32]=0; tables[(tabB+1216)/32]=1; tables[(tabB+128)/32]=2;
     tables[(tabB+32)/32]=6; tables[(tabB+1280)/32]=7;
+    tables[(tabB+1312)/32]=8; tables[(tabB+1248)/32]=9;
+    tables[(tabB+1184)/32]=10; tables[(tabB+928)/32]=9;
+    tables[(tabB+576)/32]=10; tables[(tabB+96)/32]=11; tables[(tabB+992)/32]=12;
     auto table=upload(tables.data(),sizeof(tables));
-    std::array<UINT,8> shifts{}; auto shift=upload(shifts.data(),sizeof(shifts));
+    std::array<UINT,16> shifts{}; auto shift=upload(shifts.data(),sizeof(shifts));
     float exposure=1; auto exp=raw(&exposure,4,3);
     std::array<UINT,384> frame{}; auto frm=raw(frame.data(),sizeof(frame),4);
     std::array<float,16> output{}; output[11]=12.92f; output[12]=1.f/2.4f; output[13]=1.055f; output[14]=.055f;
@@ -108,7 +111,38 @@ static int postprocess_fixture(ID3D12Device* dev, ID3D12InfoQueue* info, const c
         else{sd.ViewDimension=D3D12_SRV_DIMENSION_TEXTURE2D;sd.Texture2D.MipLevels=1;}
         dev->CreateShaderResourceView(r.Get(),&sd,slot(index)); staging.push_back(up);return r;
     };
-    float grade[20]{}; auto grad=texture(5,1,grade,2,false);
+    float grade[20]{}; grade[17]=.001f; grade[18]=4.f; auto grad=texture(5,1,grade,2,false);
+    std::array<float,20> bloomcb{}; auto bloomParams=raw(bloomcb.data(),sizeof(bloomcb),8);
+    auto bloom=texture(1,1,grade,9,false);
+    std::array<UINT,16> toneParams{};auto tone=raw(toneParams.data(),sizeof(toneParams),11);
+    constexpr UINT dim=33;
+    auto lut=[&](UINT index,bool finalLut){
+        std::vector<float> data(dim*dim*dim*4);
+        for(UINT z=0;z<dim;++z)for(UINT y=0;y<dim;++y)for(UINT x=0;x<dim;++x){
+            size_t i=((z*dim+y)*dim+x)*4;
+            for(UINT c=0;c<3;++c){
+                UINT v=c==0?x:c==1?y:z;
+                data[i+c]=finalLut?float(v)/float(dim-1):(float(v)+.5f)/float(dim);
+            }
+            data[i+3]=1;
+        }
+        auto d=texdesc(dim,dim);d.Dimension=D3D12_RESOURCE_DIMENSION_TEXTURE3D;d.DepthOrArraySize=dim;
+        auto r=make(dev,D3D12_HEAP_TYPE_DEFAULT,d,D3D12_RESOURCE_STATE_COPY_DEST);
+        D3D12_PLACED_SUBRESOURCE_FOOTPRINT f{};UINT64 bytes;
+        dev->GetCopyableFootprints(&d,0,1,0,&f,nullptr,nullptr,&bytes);
+        std::vector<char> padded(size_t(bytes),0);
+        for(UINT z=0;z<dim;++z)for(UINT y=0;y<dim;++y)
+            std::memcpy(padded.data()+f.Offset+(size_t(z)*dim+y)*f.Footprint.RowPitch,data.data()+(size_t(z)*dim+y)*dim*4,dim*16);
+        auto up=upload(padded.data(),UINT(bytes));
+        D3D12_TEXTURE_COPY_LOCATION a{},b{};a.pResource=r.Get();a.Type=D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX;
+        b.pResource=up.Get();b.Type=D3D12_TEXTURE_COPY_TYPE_PLACED_FOOTPRINT;b.PlacedFootprint=f;
+        list->CopyTextureRegion(&a,0,0,0,&b,nullptr);
+        barrier(r.Get(),D3D12_RESOURCE_STATE_COPY_DEST,D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE);
+        D3D12_SHADER_RESOURCE_VIEW_DESC sd{};sd.Format=d.Format;sd.ViewDimension=D3D12_SRV_DIMENSION_TEXTURE3D;
+        sd.Shader4ComponentMapping=D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING;sd.Texture3D.MipLevels=1;
+        dev->CreateShaderResourceView(r.Get(),&sd,slot(index));staging.push_back(up);return r;
+    };
+    auto lut1=lut(10,false), lutFinal=lut(12,true);
     std::vector<float> noise(64*64*4,.5f); auto blue=texture(64,64,noise.data(),5,true);
     auto rd=texdesc(width,height);rd.Flags=D3D12_RESOURCE_FLAG_ALLOW_RENDER_TARGET;
     auto rt=make(dev,D3D12_HEAP_TYPE_DEFAULT,rd,D3D12_RESOURCE_STATE_RENDER_TARGET);
@@ -118,17 +152,19 @@ static int postprocess_fixture(ID3D12Device* dev, ID3D12InfoQueue* info, const c
     auto rb=make(dev,D3D12_HEAP_TYPE_READBACK,buffer(bytes),D3D12_RESOURCE_STATE_COPY_DEST);
     HANDLE event=CreateEvent(nullptr,FALSE,FALSE,nullptr); if(!event)throw std::runtime_error("post event");
     std::ofstream out(outPath,std::ios::binary); if(!out)throw std::runtime_error("post output");
-    for(UINT k=0;k<7;++k) {
+    for(UINT k=0;k<14;++k) {
         std::vector<float> pixels(count);
         UINT srcFrame=k==1?19:k==2?31:0;
         std::memcpy(pixels.data(),hdr.data()+size_t(srcFrame)*count*4,count*4);
         for(UINT i=0;i<count;i+=4)for(UINT c=0;c<3;++c) {
-            if(k==3)pixels[i+c]*=.005f;
-            if(k==4)pixels[i+c]=0;
-            if(k>=5 && c==0){UINT bits=k==5?0x7f800000u:0x7fc00000u;std::memcpy(&pixels[i+c],&bits,4);}
+            if(k==3||k==8||k==12)pixels[i+c]*=.005f;
+            if(k==4||k==9||k==13)pixels[i+c]=0;
+            if((k==5||k==6||k==10) && c==0){UINT bits=k==6?0x7fc00000u:0x7f800000u;std::memcpy(&pixels[i+c],&bits,4);}
         }
         std::array<float,352> cb{};
-        for(UINT offset:{656u,672u,688u,724u,740u,756u})for(UINT c=0;c<3;++c)cb[offset/4+c]=(k>=5&&c==0)?0.f:1.f;
+        for(UINT offset:{656u,672u,688u,724u,740u,756u})for(UINT c=0;c<3;++c)cb[offset/4+c]=((k==5||k==6||k==10)&&c==0)?0.f:1.f;
+        if(k>=7){cb[1300/4]=1.f;cb[1320/4]=float(dim);}
+        if(k>=11)cb[960/4]=1.f;
         auto maincb=raw(cb.data(),sizeof(cb),0);
         auto scene=texture(width,height,pixels.data(),1,false);
         ID3D12DescriptorHeap* heaps[]={heap.Get()};list->SetDescriptorHeaps(1,heaps);
