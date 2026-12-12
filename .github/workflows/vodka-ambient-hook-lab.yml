@@ -1,0 +1,51 @@
+name: Vodka ambient runtime hook verification
+on:
+  push:
+    branches: [scene-render-lab]
+    paths:
+      - '.github/workflows/vodka-ambient-hook-lab.yml'
+      - 'tests/d3d12-repro/experimental/ambient-dispatch-restore.patch'
+      - 'tools/vodka-ambient-hook-audit.py'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  ambient-hook:
+    runs-on: windows-2025
+    timeout-minutes: 15
+    steps:
+      - run: git config --global core.autocrlf false
+      - uses: actions/checkout@v4
+      - name: Materialize and audit shipping path
+        shell: pwsh
+        run: |
+          git init vodka-base
+          git -C vodka-base config core.autocrlf false
+          git -C vodka-base fetch --depth=1 https://github.com/skuza-oss/vodka.git 8c65543e1b02bdb7c3c84e28a6f285f5685c7121
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          git -C vodka-base checkout --detach FETCH_HEAD
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          python tools/prepare-vodka-port.py --vodka vodka-base --out candidate-src --ledger candidate-ledger.json
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          python tools/vodka-ambient-hook-audit.py candidate-src missing
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $patch = (Resolve-Path tests/d3d12-repro/experimental/ambient-dispatch-restore.patch).Path
+          git -C candidate-src init -q
+          git -C candidate-src apply --check $patch
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          git -C candidate-src apply $patch
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          python tools/vodka-ambient-hook-audit.py candidate-src restored
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - name: Fetch FSR3 SDK
+        working-directory: candidate-src
+        shell: pwsh
+        run: ./tools/fetch-ffx.ps1
+      - name: Test actual shader classification and ambient shader compilation
+        working-directory: candidate-src
+        shell: pwsh
+        run: |
+          cargo test --locked -p larp-gpu --lib ambient_dispatch_roles_identified_from_shader_containers
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          cargo test --locked -p larp-gpu --lib ambient::tests::the_passes_compile
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
