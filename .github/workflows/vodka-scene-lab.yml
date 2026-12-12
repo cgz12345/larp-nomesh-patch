@@ -32,6 +32,8 @@ jobs:
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           git -C vodka-base checkout --detach FETCH_HEAD
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          python -c "from pathlib import Path; p=Path('release080/vodka-port/v080-fixes-source.patch'); p.write_bytes(p.read_bytes().replace(bytes([13,10]),bytes([10])))"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           python release080/tools/prepare-vodka-port.py --vodka vodka-base --out baseline-src --ledger baseline-ledger.json
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           python tools/prepare-vodka-port.py --vodka vodka-base --out candidate-src --ledger candidate-ledger.json
@@ -83,3 +85,4 @@ jobs:
             baseline.truth.bin
             candidate.truth.bin
           if-no-files-found: warn
+
