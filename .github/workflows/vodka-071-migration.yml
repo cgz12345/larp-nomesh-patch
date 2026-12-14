@@ -1,0 +1,41 @@
+name: Vodka 0.7.1 migration review
+on:
+  push:
+    branches: [vodka071-migration-dev]
+    paths:
+      - 'tools/prepare-vodka071-full.py'
+      - 'tools/vodka071_merge/**'
+      - '.github/workflows/vodka-071-migration.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: vodka071-migration-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  merge-review:
+    runs-on: windows-2025
+    timeout-minutes: 30
+    steps:
+      - run: |
+          git config --global core.autocrlf false
+          git config --global core.longpaths true
+      - uses: actions/checkout@v4
+      - name: Fetch pinned upstream history
+        shell: pwsh
+        run: |
+          git init vodka-base
+          git -C vodka-base fetch --no-tags https://github.com/skuza-oss/vodka.git 8c65543e1b02bdb7c3c84e28a6f285f5685c7121:refs/heads/replay-base ad61e45734ef790fe2de3f16e425eb566e48fc2d:refs/heads/vodka070 18918459d5c196a6a7704b281de2ac7b06334567:refs/heads/vodka-head 0585b4086b34ce767e0e2e16274ddab240ceba9a:refs/heads/vodka071
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          git -C vodka-base checkout --detach refs/heads/replay-base
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - name: Merge reviewed source
+        run: python tools/prepare-vodka071-full.py --vodka vodka-base --out vodka-integration --ledger full071.json --report merge071.json
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: migration-conflicts
+          path: |
+            merge071.json
+            full071.json
+          if-no-files-found: warn
