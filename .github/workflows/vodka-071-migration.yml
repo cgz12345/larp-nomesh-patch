@@ -5,6 +5,8 @@ on:
     paths:
       - 'tools/prepare-vodka071-full.py'
       - 'tools/vodka071_merge/**'
+      - 'tools/memory-lifecycle.py'
+      - 'tools/test-memory-lifecycle.py'
       - '.github/workflows/vodka-071-migration.yml'
   workflow_dispatch:
 permissions:
@@ -29,6 +31,8 @@ jobs:
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           git -C vodka-base checkout --detach refs/heads/replay-base
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - name: Offline log parser regression
+        run: python tools/test-memory-lifecycle.py
       - name: Merge reviewed source
         run: python tools/prepare-vodka071-full.py --vodka vodka-base --out vodka-integration --ledger full071.json --report merge071.json
       - uses: actions/upload-artifact@v4
@@ -66,9 +70,7 @@ jobs:
       - name: Shader regression tests
         working-directory: vodka-integration
         run: |
-          cargo test --locked -p larp-shader --lib
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          cargo test --locked -p larp-shader --test fog_tile_bounds
+          cargo test --locked -p larp-shader --lib --tests
       - name: Native Windows runtime and test code
         working-directory: vodka-integration
         run: cargo check --locked -p larp -p larp-gpu -p larp-hle -p larp-game --tests
@@ -80,6 +82,8 @@ jobs:
           cargo test --locked -p larp-gpu --lib nomesh_records_validate_every_x_without_requiring_unused_tail
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           cargo test --locked -p larp-gpu --lib shader_cache::tests
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          cargo test --locked -p larp-gpu --lib fsr::history::tests
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           cargo test --locked -p larp-gpu --lib fsr::history_tests
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
@@ -122,6 +126,18 @@ jobs:
           cargo test --locked -p larp-gpu --lib mip_bias::tests
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           cargo test --locked -p larp-gpu --lib shadow_slab_defaults_follow_adapter_capacity
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          cargo test --locked -p larp-gpu --lib one_and_two_gib
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          cargo test --locked -p larp-gpu --lib category_scaling
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          cargo test --locked -p larp-gpu --lib fence_backlog_distinguishes_pending_work_from_device_removal
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          cargo test --locked -p larp-gpu --lib ray_query_policy_respects_explicit_no_fallback
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          cargo test --locked -p larp-gpu --lib automatic_shader_modes_respect_hardware_and_explicit_forcing
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          cargo test --locked -p larp-gpu --lib descriptor::host::upstream_dynamic_tests
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           cargo test --locked -p larp-gpu --lib auto_category_target
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }

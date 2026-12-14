@@ -33,11 +33,11 @@ def write_json(path, data):
 
 def snapshot(root, target):
     names = set(output(root, "ls-files").splitlines())
-    suffixes = {".rs", ".toml", ".ts", ".mjs", ".json", ".py", ".lock", ".yml", ".ps1"}
+    suffixes = {".rs", ".toml", ".ts", ".mjs", ".json", ".py", ".lock", ".yml", ".ps1", ".hlsl", ".hlsli", ".tsx"}
     with zipfile.ZipFile(target, "w", compression=zipfile.ZIP_DEFLATED, compresslevel=5) as z:
         for name in sorted(names):
             path = root / name
-            if path.is_file() and path.suffix in suffixes and (name.startswith(("crates/", "launcher/", "tools/", "scripts/")) or "/" not in name):
+            if path.is_file() and path.suffix in suffixes and (name.startswith(("crates/", "apps/", "launcher/", "tools/", "scripts/")) or "/" not in name):
                 z.write(path, name)
 
 def resolve(root, report):

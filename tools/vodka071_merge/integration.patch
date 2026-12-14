@@ -12,7 +12,7 @@ index 035f993..592dc2e 100644
      }
  
 diff --git a/crates/larp-gpu/src/descriptor/host.rs b/crates/larp-gpu/src/descriptor/host.rs
-index 2b6134e..bf40fa3 100644
+index 2b6134e..03152d9 100644
 --- a/crates/larp-gpu/src/descriptor/host.rs
 +++ b/crates/larp-gpu/src/descriptor/host.rs
 @@ -1779,7 +1779,8 @@ impl HostHeap {
@@ -44,6 +44,14 @@ index 2b6134e..bf40fa3 100644
          }
          // A slot the title freed while it showed a texture of
          // `crate::texevents`' registry keeps showing it until the title's
+@@ -4897,6 +4899,7 @@ fn portable_layout_on_wine_and_radeon() {
+ #[cfg(test)]
+ mod upstream_dynamic_tests {
+     use super::*;
++    use std::collections::HashSet;
+     #[test]
+     fn dynamic_slots_find_a_run_across_next() {
+         let mut s = DynamicSlots::new(128, 0);
 diff --git a/crates/larp-gpu/src/dlss.rs b/crates/larp-gpu/src/dlss.rs
 index 40d4d25..0306803 100644
 --- a/crates/larp-gpu/src/dlss.rs
@@ -96,10 +104,75 @@ index 364513c..8a15451 100644
          // A dispatch no present took: its reset still counts.
          carry_reset(submitted.as_mut(), &mut inputs, |i| &mut i.reset);
 diff --git a/crates/larp-gpu/src/draw.rs b/crates/larp-gpu/src/draw.rs
-index a4e0f98..3c1b6e6 100644
+index a4e0f98..7950497 100644
 --- a/crates/larp-gpu/src/draw.rs
 +++ b/crates/larp-gpu/src/draw.rs
-@@ -10304,6 +10304,10 @@ impl State {
+@@ -1059,7 +1059,7 @@ fn bind_record(captured: Option<&[[u64; 4]]>, table: u64, in_heap: u32, i: usize
+     }
+ }
+ 
+-#[derive(Default)]
++#[derive(Clone, Default)]
+ struct SingleSlots {
+     heap: usize,
+     remaining: std::ops::Range<u32>,
+@@ -7224,14 +7224,18 @@ impl State {
+         } else {
+             None
+         };
+-        let user_data = stage.user_data.map(|(param, dwords)| {
++        let user_data = if let Some((param, dwords)) = stage.user_data {
+             let mut values = crate::mesh_emu::InlineList::<u32, 16>::with_zeros(dwords as usize);
+             let slice = values.as_mut_slice();
+             for u in &t.host.user_data {
+                 if u.root == RootType::Other(larp_shader::emit::USER_VIEW_BIAS) {
+-                    slice[u.index as usize] = view_bias(&self.graphics, &self.upload_blocks, u.slot, |a| {
+-                        self.memo.find_ref(a, 1, Asker::ViewBias).map(|s| (s.offset(a) & 15) as u32)
+-                    });
++                    let Ok(bias) = view_bias(&self.graphics, &self.upload_blocks, u.slot, |a| {
++                        Ok(self.memo.find_ref(a, 1, Asker::ViewBias)?.map(|s| (s.offset(a) & 15) as u32))
++                    }) else {
++                        self.scratch.made = made;
++                        return None;
++                    };
++                    slice[u.index as usize] = bias;
+                     continue;
+                 }
+                 if let RootType::Other(kind) = u.root {
+@@ -7245,8 +7249,8 @@ impl State {
+                     None => self.user_value(false, u.slot, u.root, u.dword),
+                 };
+             }
+-            (param, values)
+-        });
++            Some((param, values))
++        } else { None };
+         self.scratch.made = made;
+ 
+         let mut views = crate::mesh_emu::InlineList::<(u32, u8, u64), 8>::new();
+@@ -7291,7 +7295,7 @@ impl State {
+                 };
+                 if srv {
+                     let gpu = self
+-                        .root_srv(list, address, size, plan.biased(slot))
++                        .root_srv(list, address, size, plan.biased(slot)).ok()?
+                         .or_else(crate::shadow::zeros)?;
+                     views.push((param, 1, gpu));
+                     continue;
+@@ -7300,8 +7304,10 @@ impl State {
+                     .upload_view(list, address)
+                     .map(|(_, gpu)| gpu)
+                     .filter(|gpu| gpu % 256 == 0);
+-                let gpu = block.or_else(|| root_view(list, &mut self.memo, address, size))
+-                    .or_else(crate::shadow::zeros)?;
++                let gpu = match block {
++                    Some(gpu) => Some(gpu),
++                    None => root_view(list, &mut self.memo, address, size).ok()?,
++                }.or_else(crate::shadow::zeros)?;
+                 views.push((param, 0, gpu));
+             }
+         }
+@@ -10304,6 +10310,10 @@ impl State {
              return false;
          }
          let (arguments, len, count) = (records.address, records.bytes, records.counter);
@@ -110,7 +183,7 @@ index a4e0f98..3c1b6e6 100644
          if kind == INDEXED && !valid_index_view(self.index) {
              setup_failed("invalid index buffer view");
              return false;
-@@ -10358,7 +10362,7 @@ impl State {
+@@ -10358,7 +10368,7 @@ impl State {
          };
          let hash = based.and(p.stages.first()).map(|stage| stage.shader.hash.as_str());
          let exempt = hash.and_then(crate::indirect::bounded)
@@ -119,6 +192,83 @@ index a4e0f98..3c1b6e6 100644
          let parts = based
              .filter(|_| exempt.is_none() && has_host_signature(DISPATCH, crate::indirect::PART_BYTES as u32));
          let (clamped, at, exec_kind, exec_stride) = {
+@@ -11700,76 +11710,6 @@ mod tests {
+         assert!(built.records.is_empty());
+     }
+ 
+-    #[test]
+-
+-    fn complete_binding_after_a_missing_target_must_refresh_the_gbuffer() {
+-        let resolve = |handle: u64| (handle != 0).then_some(handle);
+-        let incomplete = [1, 2, 0, 3, 4, 5, 6];
+-        let surviving: Vec<_> = incomplete.into_iter().filter_map(resolve).collect();
+-        let complete = [1, 2, 3, 4, 5, 6];
+-        assert!(!same_target_views(incomplete.len(), &surviving, &complete, resolve));
+-        assert!(same_target_views(complete.len(), &surviving, &complete, resolve));
+-        assert!(!same_target_views(complete.len(), &surviving, &[1, 2, 0, 4, 5, 6], resolve));
+-        assert!(!same_target_views(complete.len(), &surviving, &[1, 2, 4, 3, 5, 6], resolve));
+-    }
+-
+-
+-
+-    #[test]
+-    fn standing_snapshot_limits_guarded_reads_to_owed_and_slot_views() {
+-        let mut built = Built {
+-            entries: vec![65, 1 | OWED, 2, 3, 64 | OWED, 66],
+-            at: vec![0; 67],
+-            words: vec![0; 67],
+-            bytes: vec![65, 2, 3, 66],
+-            ..Default::default()
+-        };
+-        for (i, &e) in built.entries.iter().enumerate() {
+-            built.at[(e & crate::tablefill::INDEX) as usize] = i as u16 + 1;
+-        }
+-        built.owe();
+-        let mut named = [None; 67];
+-        for k in [1, 2, 3] {
+-            named[k] = Some(ResourceType::Srv);
+-        }
+-        let reads = Reads { named: &named, bits: &[0b1110], picks: &[2, 64, 65, 66], slot_bits: Some(&[4, 2]) };
+-        let mut snapshot = TableSnapshot::default();
+-        let mut visit = |reads, dirty| {
+-            let mut visited = Vec::new();
+-            snapshot.capture(&built, false, dirty, reads, &[3 * 8], |k| {
+-                visited.push(k);
+-                [u64::from(k); 4]
+-            });
+-            assert_eq!(snapshot.halves, [[3; 4]]);
+-            visited
+-        };
+-        // The final read is the independent half view. A named pick is read once.
+-        assert_eq!(visit(reads, 0), [1, 2, 64, 65, 3]);
+-        assert_eq!(visit(Reads { slot_bits: Some(&[]), ..reads }, 0), [1, 64, 3]);
+-        assert_eq!(visit(Reads { slot_bits: None, ..reads }, 0), [1, 2, 3, 64, 65, 66, 3]);
+-        assert_eq!(visit(reads, 1 << Lasts::Buffers as u8), [1, 2, 3, 64, 65, 66, 3]);
+-    }
+-
+-    #[test]
+-    fn compact_entry_preserves_every_walk_flag_and_layout_bit() {
+-        assert_eq!(size_of::<Option<Entry>>(), 8);
+-        let layout = (1 << LASTS_SHIFT) - 1;
+-        for own in [Own::None, Own::View, Own::Refused, Own::Place] {
+-            for lasts in [Lasts::Buffers, Lasts::Opening, Lasts::List, Lasts::Textures] {
+-                for owed in [false, true] {
+-                    let entry = Entry { word: u32::MAX, owed, lasts, own };
+-                    let bits = walked(u32::MAX, &entry);
+-                    assert_eq!(bits & layout, layout);
+-                    assert_eq!(bits & OWED != 0, owed);
+-                    assert_eq!(Lasts::of(bits), lasts);
+-                    assert!(Own::of(bits) == own);
+-                }
+-            }
+-        }
+-    }
+-
+-
+-
+     #[test]
+     fn forgetting_a_heap_drops_only_that_heaps_picks() {
+         let (gone, kept) = (usize::MAX - 1, usize::MAX - 2);
 diff --git a/crates/larp-gpu/src/fsr.rs b/crates/larp-gpu/src/fsr.rs
 index 090f3d1..00aa474 100644
 --- a/crates/larp-gpu/src/fsr.rs
@@ -179,6 +329,155 @@ index c100b32..3317ed1 100644
          assert_eq!(code, ffx::OK);
          let runtime = ctx.runtime.unwrap();
          println!("upscaler {:?}", version());
+diff --git a/crates/larp-gpu/src/host.rs b/crates/larp-gpu/src/host.rs
+index 6d8b3c6..44ada5b 100644
+--- a/crates/larp-gpu/src/host.rs
++++ b/crates/larp-gpu/src/host.rs
+@@ -1851,7 +1851,7 @@ fn dred_reads_are_bounded_and_reject_invalid_addresses() {
+ }
+ 
+ pub(crate) fn poll_stalled_device_removal() -> bool {
+-    let Some(Some(host)) = HOST.get() else { return false };
++    let Some(host) = host_if_initialized() else { return false };
+     let Err(error) = (unsafe { host.device.GetDeviceRemovedReason() }) else { return false };
+     tracing::error!("stall: device removed before title watchdog: {error}; {}", submitting_now());
+     let report = host.removal_data(&[]);
+@@ -2536,7 +2536,6 @@ fn create(usage: HostUse) -> Result<Host, DeviceFailure> {
+         if std::env::var("LARP_LEGACY_BARRIERS").ok().as_deref() == Some("1") || enhanced_barriers(&device).is_err() {
+             select_legacy(&device)?;
+         }
+-        let adapter = selected.cast::<IDXGIAdapter3>().ok();
+         let nvidia = desc.VendorId == 0x10de;
+         let amd = desc.VendorId == 0x1002;
+         let rdna2 = amd && larp_shader::emit::rdna2_device(desc.DeviceId);
+@@ -2598,14 +2597,13 @@ fn create(usage: HostUse) -> Result<Host, DeviceFailure> {
+                 tracing::info!("Wave64-only adapter: partition physical waves into logical 32-lane waves for console Wave32 shaders");
+             }
+         }
+-        let adapter = CreateDXGIFactory2::<IDXGIFactory4>(DXGI_CREATE_FACTORY_FLAGS(0))
+-            .and_then(|factory| factory.EnumAdapterByLuid::<IDXGIAdapter3>(device.GetAdapterLuid()))
+-            .ok();
+-        // NVIDIA's graphics stages read user data at rows the driver cannot know
+-        // (`larp_shader::emit::USER_ZERO`), whichever way the device was chosen.
+-        let adapter_desc = adapter.as_ref().and_then(|a| a.GetDesc1().ok());
+-        let vendor_id = adapter_desc.as_ref().map(|d| d.VendorId);
+-        if vendor_id == Some(0x1002) && mesh_shaders_supported(&device) == Some(false) {
++        let adapter = selected.cast::<IDXGIAdapter3>().ok().or_else(|| {
++            CreateDXGIFactory2::<IDXGIFactory4>(DXGI_CREATE_FACTORY_FLAGS(0))
++                .and_then(|factory| factory.EnumAdapterByLuid::<IDXGIAdapter3>(device.GetAdapterLuid()))
++                .ok()
++        });
++        let vendor_id = Some(desc.VendorId);
++        if amd && mesh_shaders_supported(&device) != Some(true) {
+             crate::queues::prefer_direct_compute();
+         }
+         let messages = debug
+@@ -2636,13 +2634,12 @@ fn create(usage: HostUse) -> Result<Host, DeviceFailure> {
+                 "experimental host float forms enabled (LARP_HOST_FLOAT: FMax/FMin, med3 clamp, legacy_mul)"
+             );
+         }
+-        let is_amd = vendor_id == Some(0x1002);
+-        larp_shader::emit::set_host_amd(is_amd);
++        let is_amd = amd;
+         if is_amd {
+             let shader_opt = larp_shader::emit::shader_opt();
+             tracing::info!(shader_opt, "AMD shader optimization mask (LARP_AMD_FAST_FP=1 restores fast float defaults)");
+         }
+-        larp_shader::emit::set_amd_no_mesh(is_amd && mesh_shaders_supported(&device) == Some(false));
++        larp_shader::emit::set_amd_no_mesh(is_amd && mesh_shaders_supported(&device) != Some(true));
+         let emulate_barycentrics = barycentrics_supported(&device) == Some(false)
+             && mesh_shaders_supported(&device) == Some(false)
+             && std::env::var("LARP_EMULATE_BARYCENTRICS").ok().as_deref() == Some("1");
+@@ -2835,12 +2832,25 @@ pub(crate) fn tier_text(tier: i32) -> String {
+     format!("{}.{}", tier / 10, tier % 10)
+ }
+ 
++fn ray_query_policy(tier: Option<i32>, allow_no_rt: Option<&str>) -> bool {
++    tier.is_some_and(|t| t >= D3D12_RAYTRACING_TIER_1_1.0) || !allow_no_rt.is_some_and(|v| v.trim() == "0")
++}
++
++#[test]
++fn ray_query_policy_respects_explicit_no_fallback() {
++    for tier in [None, Some(D3D12_RAYTRACING_TIER_NOT_SUPPORTED.0), Some(D3D12_RAYTRACING_TIER_1_0.0)] {
++        assert!(ray_query_policy(tier, None));
++        assert!(ray_query_policy(tier, Some("1")));
++        assert!(!ray_query_policy(tier, Some("0")));
++    }
++    assert!(ray_query_policy(Some(D3D12_RAYTRACING_TIER_1_1.0), Some("0")));
++}
++
+ fn require_ray_queries(device: &ID3D12Device) -> windows::core::Result<()> {
+     let tier = raytracing_tier(device);
+     let no_rt = tier.is_none_or(|tier| tier < D3D12_RAYTRACING_TIER_1_1.0);
+-    if tier.is_some_and(|tier| tier < D3D12_RAYTRACING_TIER_1_0.0)
+-        && std::env::var("LARP_ALLOW_NO_RT").is_ok_and(|v| v.trim() == "0") {
+-        return Err(windows::core::Error::new(DXGI_ERROR_UNSUPPORTED, "the host device lacks ray tracing and LARP_ALLOW_NO_RT=0"));
++    if !ray_query_policy(tier, std::env::var("LARP_ALLOW_NO_RT").ok().as_deref()) {
++        return Err(windows::core::Error::new(DXGI_ERROR_UNSUPPORTED, "the host device lacks inline ray queries and LARP_ALLOW_NO_RT=0"));
+     }
+     larp_shader::emit::sites::set_host_no_rt(no_rt);
+     tracing::info!(?tier, no_rt, rt_miss = larp_shader::emit::sites::missed(), "host ray query policy");
+@@ -8176,31 +8186,7 @@ impl Drop for CutExecuted {
+ /// An inconclusive query leaves offline pipeline checks to the driver.
+ /// Adapted from hodenbaer (6d68f383, #1430).
+ pub fn mesh_shader_support(device: &ID3D12Device) -> Option<bool> {
+-    let mut options = D3D12_FEATURE_DATA_D3D12_OPTIONS7::default();
+-    let mut model = D3D12_FEATURE_DATA_SHADER_MODEL {
+-        HighestShaderModel: D3D_SHADER_MODEL_6_6,
+-    };
+-    // SAFETY: each query writes its own structure of the given size.
+-    unsafe {
+-        device
+-            .CheckFeatureSupport(
+-                D3D12_FEATURE_D3D12_OPTIONS7,
+-                (&raw mut options).cast(),
+-                size_of_val(&options) as u32,
+-            )
+-            .ok()?;
+-        if options.MeshShaderTier == D3D12_MESH_SHADER_TIER_NOT_SUPPORTED {
+-            return Some(false);
+-        }
+-        device
+-            .CheckFeatureSupport(
+-                D3D12_FEATURE_SHADER_MODEL,
+-                (&raw mut model).cast(),
+-                size_of_val(&model) as u32,
+-            )
+-            .ok()?;
+-    }
+-    Some(model.HighestShaderModel.0 >= D3D_SHADER_MODEL_6_6.0)
++    mesh_shaders_supported(device)
+ }
+ 
+ impl Host {
+@@ -19609,6 +19595,27 @@ fn touches_other(
+ 
+ pub(crate) fn retired_waiting() -> usize { RETIRED.lock().unwrap_or_else(|e| e.into_inner()).len() }
+ 
++fn fence_backlog(signalled: u64, completed: u64) -> Option<u64> {
++    crate::fence::completed_fence(completed).map(|value| signalled.saturating_sub(value))
++}
++
++pub(crate) fn queue_retirement_backlogs() -> [Option<u64>; 2] {
++    let Some(host) = host_if_initialized() else { return [None; 2] };
++    std::array::from_fn(|queue| {
++        let signalled = host.signalled[queue].load(Ordering::Acquire);
++        fence_backlog(signalled, unsafe { host.fences[queue].GetCompletedValue() })
++    })
++}
++
++#[test]
++fn fence_backlog_distinguishes_pending_work_from_device_removal() {
++    assert_eq!(fence_backlog(42, 39), Some(3));
++    assert_eq!(fence_backlog(42, 42), Some(0));
++    assert_eq!(fence_backlog(42, 43), Some(0));
++    assert_eq!(fence_backlog(42, u64::MAX), None);
++}
++
++
+ /// Deduplicates upload buffers by key and sums each unique buffer's width
+ /// once (larpcity/larp#5399).
+ fn dedup_buffers_by_key<T>(
 diff --git a/crates/larp-gpu/src/indirect.rs b/crates/larp-gpu/src/indirect.rs
 index af67ceb..5c7af90 100644
 --- a/crates/larp-gpu/src/indirect.rs
@@ -214,24 +513,163 @@ index af67ceb..5c7af90 100644
  /// #904). Keep the work limit independent of the number of split records.
  pub(crate) const BUDGET: u32 = 1 << 27;
 diff --git a/crates/larp-gpu/src/list.rs b/crates/larp-gpu/src/list.rs
-index ca965f5..56d2ceb 100644
+index ca965f5..ca9691f 100644
 --- a/crates/larp-gpu/src/list.rs
 +++ b/crates/larp-gpu/src/list.rs
-@@ -2644,7 +2644,13 @@ extern "system" fn execute_indirect(
+@@ -2644,7 +2644,15 @@ extern "system" fn execute_indirect(
          let spec = (kind, stride, max);
          let records = source
              .filter(|_| count.is_null() || counter.is_some())
 -            .and_then(|src| crate::indirect::records(spec, src, counter));
-+             .and_then(|src| {
-+                if kind == 10 && larp_shader::emit::mesh_emulation() {
-+                    crate::indirect::mesh_x_records(spec, src, counter)
-+                } else {
-+                    crate::indirect::records(spec, src, counter)
-+                }
++            .and_then(|src| {
++                crate::indirect::records(spec, src, counter).or_else(|| {
++                    if kind == 10 && larp_shader::emit::mesh_emulation() {
++                        crate::indirect::mesh_x_records(spec, src, counter)
++                    } else {
++                        None
++                    }
++                })
 +            });
          // A valid zero-count command reads no argument records and cannot
          // affect a query. In particular, offset == width needs no shadow.
          if max == 0 && records.is_some() {
+diff --git a/crates/larp-gpu/src/nvprofile.rs b/crates/larp-gpu/src/nvprofile.rs
+index c676dc4..788ab81 100644
+--- a/crates/larp-gpu/src/nvprofile.rs
++++ b/crates/larp-gpu/src/nvprofile.rs
+@@ -57,12 +57,19 @@ const GET_SETTING: u32 = 0x73BF_8338;
+ const SETTING: u32 = 0x001A_BC0F;
+ const BIT: u32 = 0x4000_0000;
+ 
++fn profile_value(before: u32) -> u32 {
++    before | BIT
++}
++
+ fn profile_readback_ok(expected: u32, observed: u32) -> bool {
+     observed & expected == expected
+ }
+ 
+ #[test]
+ fn nomesh_profile_readback_preserves_existing_bits() {
++    assert_eq!(profile_value(0), 0x4000_0000);
++    assert_eq!(profile_value(0x8000_0001), 0xc000_0001);
++    assert_eq!(profile_value(0xc000_0001), 0xc000_0001);
+     assert!(profile_readback_ok(0x4000_0000, 0x4000_0000));
+     assert!(profile_readback_ok(0xc000_0000, 0xc000_0000));
+     assert!(!profile_readback_ok(0xc000_0000, 0x4000_0000));
+@@ -324,7 +331,7 @@ fn write(api: &Api) -> Result<Done, Refused> {
+         SETTING_NOT_FOUND => 0,
+         _ => return Err(Refused { why: format!("NvAPI_DRS_GetSetting: status {status}"), status }),
+     };
+-    let now = before | BIT;
++    let now = profile_value(before);
+     if now != before {
+         let mut setting = zeroed::<Setting>();
+         setting.version = crate::reflex::version::<Setting>();
+@@ -338,9 +345,18 @@ fn write(api: &Api) -> Result<Done, Refused> {
+         ok(unsafe { (api.save_settings)(session.handle) }, "NvAPI_DRS_SaveSettings")?;
+     }
+     let now = if added || now != before {
++        drop(session);
++        let mut handle: Handle = std::ptr::null_mut();
++        ok(unsafe { (api.create_session)(&mut handle) }, "NvAPI_DRS_CreateSession (readback)")?;
++        let readback = Session { api, handle };
++        ok(unsafe { (api.load_settings)(readback.handle) }, "NvAPI_DRS_LoadSettings (readback)")?;
++        let mut profile: Handle = std::ptr::null_mut();
++        let mut application = zeroed::<Application>();
++        application.version = crate::reflex::version::<Application>();
++        ok(unsafe { (api.find_application_by_name)(readback.handle, full.as_mut_ptr(), &mut profile, &mut *application) }, "NvAPI_DRS_FindApplicationByName (readback)")?;
+         let mut observed = zeroed::<Setting>();
+         observed.version = crate::reflex::version::<Setting>();
+-        ok(unsafe { (api.get_setting)(session.handle, profile, SETTING, &mut *observed) }, "NvAPI_DRS_GetSetting (readback)")?;
++        ok(unsafe { (api.get_setting)(readback.handle, profile, SETTING, &mut *observed) }, "NvAPI_DRS_GetSetting (readback)")?;
+         if observed.kind != 0 || !profile_readback_ok(now, observed.current.dword) {
+             return Err(format!("NVIDIA profile readback did not preserve the requested bits ({now:#010x})").into());
+         }
+diff --git a/crates/larp-gpu/src/pager.rs b/crates/larp-gpu/src/pager.rs
+index d0c6d98..9e21684 100644
+--- a/crates/larp-gpu/src/pager.rs
++++ b/crates/larp-gpu/src/pager.rs
+@@ -393,12 +393,16 @@ fn lower_categories() {
+ /// The title's counters and category array are live and init is paused
+ /// before any streaming worker can use them.
+ unsafe fn scale_categories(t: &Title, asked: u64) -> Option<[[u64; 2]; CATEGORIES]> {
++    let scale = std::env::var("LARP_STREAM_CATEGORIES").is_ok_and(|v| v.trim().eq_ignore_ascii_case("scale"));
++    unsafe { scale_categories_with(t, asked, scale) }
++}
++
++unsafe fn scale_categories_with(t: &Title, asked: u64, scale: bool) -> Option<[[u64; 2]; CATEGORIES]> {
+     // SAFETY: the caller provides the native total pool counter.
+     let own = unsafe { (t.budget as *const u64).read_volatile() };
+     if asked == 0 || own == 0 || asked >= own {
+         return None;
+     }
+-    let scale = std::env::var("LARP_STREAM_CATEGORIES").is_ok_and(|v| v.trim().eq_ignore_ascii_case("scale"));
+     let mut categories = [[0u64; 2]; CATEGORIES];
+     for (i, c) in categories.iter_mut().enumerate() {
+         let at = (t.categories + i * 8) as *mut u64;
+@@ -2159,7 +2163,7 @@ mod tests {
+             let mut categories = [1029, 96, 100, 80, 100, 16, 8, 16, 1, 0].map(|mb| mb * MIB);
+             let title = Title { categories: (&raw mut categories) as usize, ..*t.0 };
+             // SAFETY: isolated live counters and category array, no workers.
+-            let changed = unsafe { scale_categories(&title, 2500 * MIB) }.unwrap();
++            let changed = unsafe { scale_categories_with(&title, 2500 * MIB, true) }.unwrap();
+             assert_eq!(categories, [
+                 678232064, 63242240, 65863680, 52690944, 65863680,
+                 10485760, 5242880, 10485760, 655360, 0,
+@@ -2172,6 +2176,23 @@ mod tests {
+         });
+     }
+ 
++    #[test]
++    fn one_and_two_gib_caps_preserve_small_categories_and_required_pool() {
++        const MIB: u64 = 1 << 20;
++        for requested in [1024 * MIB, 2048 * MIB] {
++            with_map_pool(3977 * MIB, 2, |t, _| {
++                let original = [3100, 1029, 100, 80, 100, 16, 8, 16, 1, 0].map(|mb| mb * MIB);
++                let mut categories = original;
++                let title = Title { categories: (&raw mut categories) as usize, ..*t.0 };
++                let changed = unsafe { scale_categories_with(&title, requested, false) }.unwrap();
++                assert_eq!(categories, original.map(|budget| budget.min(requested)));
++                assert_eq!(changed[0], [original[0], requested]);
++                assert_eq!(t.budget(), 3977 * MIB);
++                assert!(t.allows(3799 * MIB));
++            });
++        }
++    }
++
+     #[test]
+     fn category_scaling_leaves_default_and_nonreducing_targets_alone() {
+         const MIB: u64 = 1 << 20;
+@@ -2186,7 +2207,7 @@ mod tests {
+                 let mut categories = original;
+                 let title = Title { categories: (&raw mut categories) as usize, ..*t.0 };
+                 // SAFETY: isolated live counters and category array.
+-                assert_eq!(unsafe { scale_categories(&title, target) }, None);
++                assert_eq!(unsafe { scale_categories_with(&title, target, false) }, None);
+                 assert_eq!(categories, original);
+                 assert_eq!(t.budget(), native);
+             });
+@@ -2348,6 +2369,19 @@ mod tests {
+         assert_eq!(auto_category_target(0, 8 << 30, 0, false), 0);
+     }
+ 
++    #[test]
++    fn explicit_one_and_two_gib_stream_targets_are_not_replaced_by_auto() {
++        for requested in [1 << 30, 2 << 30] {
++            for dedicated in [0, 2 << 30, 4 << 30, 6 << 30, 16 << 30] {
++                for process in [0, 1 << 30, 4 << 30, 14 << 30] {
++                    for wine in [false, true] {
++                        assert_eq!(auto_category_target(requested, process, dedicated, wine), requested);
++                    }
++                }
++            }
++        }
++    }
++
+     #[test]
+     fn auto_category_target_on_nvidia_under_wine_is_a_third_at_most_3000_mb() {
+         const MIB: u64 = 1 << 20;
 diff --git a/crates/larp-gpu/src/pipeline.rs b/crates/larp-gpu/src/pipeline.rs
 index 0faba30..123708f 100644
 --- a/crates/larp-gpu/src/pipeline.rs
@@ -355,11 +793,63 @@ index 01bab49..5874ae9 100644
              cull: false,
              container: Vec::new(),
              builder_spilled: OnceLock::new(),
+diff --git a/crates/larp-gpu/src/sessionwatch.rs b/crates/larp-gpu/src/sessionwatch.rs
+index 2466e28..8e43d4c 100644
+--- a/crates/larp-gpu/src/sessionwatch.rs
++++ b/crates/larp-gpu/src/sessionwatch.rs
+@@ -436,6 +436,12 @@ fn figures() -> Vec<Figure> {
+     out.push(Figure::bytes("shader cache containers", shader_bytes));
+     out.push(Figure::bytes("shader cache translations", translation_bytes));
+     out.push(Figure::count("retirement queue objects", crate::host::retired_waiting() as u64));
++    out.push(Figure::count("unretired submission tags", crate::host::started().saturating_sub(crate::host::finished())));
++    for (name, backlog) in ["graphics queue fence backlog", "compute queue fence backlog"].into_iter().zip(crate::host::queue_retirement_backlogs()) {
++        if let Some(count) = backlog {
++            out.push(Figure::count(name, count));
++        }
++    }
+     // Last, so the figures before keep their places: the process's commit
+     // (its private bytes), then the system's, to tell the two apart.
+     out.push(Figure::bytes("the process's commit", crate::host::private_bytes()));
 diff --git a/crates/larp-gpu/src/shader_cache.rs b/crates/larp-gpu/src/shader_cache.rs
-index 394b70a..e7c985c 100644
+index 394b70a..b90e991 100644
 --- a/crates/larp-gpu/src/shader_cache.rs
 +++ b/crates/larp-gpu/src/shader_cache.rs
-@@ -367,7 +367,7 @@ fn variant_id(quad: bool) -> &'static str {
+@@ -249,15 +249,17 @@ pub(crate) fn translation_key() -> [u8; 32] {
+ // even when the environment is identical (vodka-rdna 48f5910).
+ pub(crate) fn hash_amd_settings(hash: &mut blake3::Hasher) {
+     if larp_shader::emit::host_is_amd() {
+-        hash.update(b"amd");
+-        // RDNA 2 needs per-lane descriptor indices in one additional program,
+-        // even if a kill-policy override makes both generations look identical.
+-        hash.update(&[larp_shader::emit::host_is_rdna2() as u8]);
+-        if let Some(value) = larp_shader::emit::kills_go_on_key() {
+-            hash.update(b"LARP_KILLS_GO_ON=");
+-            hash.update(value.as_bytes());
+-            hash.update(&[0]);
+-        }
++        hash_amd_policy(hash, larp_shader::emit::host_is_rdna2(), larp_shader::emit::kills_go_on_key().as_deref());
++    }
++}
++
++fn hash_amd_policy(hash: &mut blake3::Hasher, rdna2: bool, kills: Option<&str>) {
++    hash.update(b"amd");
++    hash.update(&[u8::from(rdna2)]);
++    if let Some(value) = kills {
++        hash.update(b"LARP_KILLS_GO_ON=");
++        hash.update(value.as_bytes());
++        hash.update(&[0]);
+     }
+ }
+ 
+@@ -317,6 +319,7 @@ pub(crate) fn translation_settings_for(float_bits: u32, wave64_only: bool) -> [u
+     // And whether the host is NVIDIA's, whose graphics stages read user
+     // data at rows the driver cannot know (`larp_shader::emit::USER_ZERO`).
+     hash.update(&[u8::from(larp_shader::emit::host_nvidia())]);
++    hash_amd_settings(&mut hash);
+     if larp_shader::emit::host_is_amd() {
+         hash.update(b"AMD_SAFE_DESCRIPTOR_JOINS\0");
+     }
+@@ -367,7 +370,7 @@ fn variant_id(quad: bool) -> &'static str {
      }
  }
  
@@ -368,7 +858,7 @@ index 394b70a..e7c985c 100644
      cache_key(
          variant_id(quad),
          build(),
-@@ -381,7 +381,7 @@ fn translation_key(container: &[u8], quad: bool, strips: Strips) -> CacheKey {
+@@ -381,7 +384,7 @@ fn translation_key(container: &[u8], quad: bool, strips: Strips) -> CacheKey {
  /// Probe persistence before shedding DXIL. A miss must never translate,
  /// repair an entry or contribute to gameplay hit/miss counts.
  pub(crate) fn cached_dxil(container: &[u8], quad: bool) -> Option<Vec<u8>> {
@@ -377,7 +867,7 @@ index 394b70a..e7c985c 100644
  }
  
  fn mesh_vertex_scope(rules: &[u8; 32], emu: &MeshEmu, ps: Option<&[u8]>) -> [u8; 32] {
-@@ -403,21 +403,21 @@ fn mesh_vertex_scope(rules: &[u8; 32], emu: &MeshEmu, ps: Option<&[u8]>) -> [u8;
+@@ -403,21 +406,21 @@ fn mesh_vertex_scope(rules: &[u8; 32], emu: &MeshEmu, ps: Option<&[u8]>) -> [u8;
  
  pub(crate) fn mesh_output_pruned_shader(container: &[u8], emu: &MeshEmu, ps: Option<&[u8]>) -> Result<HostShader, String> {
      let translate = |c: &[u8]| larp_shader::emit::translate_mesh_output_pruned(c, emu, ps).map_err(|e| e.to_string());
@@ -402,7 +892,7 @@ index 394b70a..e7c985c 100644
      let scope = mesh_vertex_scope(&larp_shader::emit::rules_for(container), emu, None);
      translation_scoped(container, "mesh-depth-packed.dxil", &scope, translate)
  }
-@@ -430,7 +430,7 @@ pub(crate) fn mesh_vertex_shader(container: &[u8], emu: &MeshEmu, ps: Option<&[u
+@@ -430,7 +433,7 @@ pub(crate) fn mesh_vertex_shader(container: &[u8], emu: &MeshEmu, ps: Option<&[u
              larp_shader::emit::translate_mesh_vertex(c, emu, ps)
          }).map_err(|e| e.to_string())
      };
@@ -411,7 +901,7 @@ index 394b70a..e7c985c 100644
      let id = if indexed { "mesh-vertex-indexed.dxil" } else { "mesh-vertex-corner.dxil" };
      let scope = mesh_vertex_scope(&larp_shader::emit::rules_for(container), emu, ps);
      translation_scoped(container, id, &scope, translate)
-@@ -445,7 +445,7 @@ pub(crate) fn mesh_indices_shader(container: &[u8], indexed: bool) -> Result<Hos
+@@ -445,7 +448,7 @@ pub(crate) fn mesh_indices_shader(container: &[u8], indexed: bool) -> Result<Hos
          }).map_err(|e| e.to_string())
      };
      let id = if indexed { "mesh-indices-indexed.dxil" } else { "mesh-indices-corner.dxil" };
@@ -420,7 +910,7 @@ index 394b70a..e7c985c 100644
  }
  
  fn translation(
-@@ -471,7 +471,7 @@ fn translation_scoped(
+@@ -471,7 +474,7 @@ fn translation_scoped(
      let out = CACHE.cached(container, || cache_key(id, build(), larp_shader::emit::host_uses_wave32(),
          larp_shader::emit::differs_by_diagnostics(container), &postfx_key(*scope, strips), container), translate);
      if strips.any() {
@@ -429,7 +919,7 @@ index 394b70a..e7c985c 100644
      }
      out
  }
-@@ -1085,6 +1085,7 @@ mod tests {
+@@ -1085,6 +1088,7 @@ mod tests {
              lds_meetings: [3, 1],
              constant_reads: vec![(1, 2, 3, 4)],
              slot_views: vec![(2, 1)],
@@ -437,10 +927,23 @@ index 394b70a..e7c985c 100644
          }
      }
  
-@@ -1230,6 +1231,29 @@ mod tests {
+@@ -1230,6 +1234,42 @@ mod tests {
          assert_eq!(cache.hits.load(Ordering::Relaxed), 0);
      }
  
++    #[test]
++    fn amd_generations_and_effective_kill_policies_have_distinct_keys() {
++        let digest = |rdna2, kills| {
++            let mut h = blake3::Hasher::new();
++            hash_amd_policy(&mut h, rdna2, kills);
++            h.finalize()
++        };
++        let keys = [digest(false, None), digest(true, None), digest(false, Some("all")), digest(true, Some("all")), digest(true, Some("0"))];
++        for (i, key) in keys.iter().enumerate() {
++            assert!(!keys[i + 1..].contains(key));
++        }
++    }
++
 +    #[test]
 +    fn mesh_metadata_roundtrips_and_is_bound_to_the_variant() {
 +        let mut mesh = shader();
@@ -467,6 +970,17 @@ index 394b70a..e7c985c 100644
      #[test]
      fn truncated_and_legacy_entries_are_rejected() {
          let key = Fixture::key();
+diff --git a/crates/larp-gpu/src/shadow.rs b/crates/larp-gpu/src/shadow.rs
+index 116030d..5c6555b 100644
+--- a/crates/larp-gpu/src/shadow.rs
++++ b/crates/larp-gpu/src/shadow.rs
+@@ -7752,5 +7752,5 @@ pub(crate) fn has_registered(address: u64, len: u64) -> bool {
+         return true;
+     }
+     let map = buffers();
+-    holding_span(&map, address, end).is_some()
++    holding(&map, address, end).is_some()
+ }
 diff --git a/crates/larp-hle/src/settings/menu.rs b/crates/larp-hle/src/settings/menu.rs
 index 49eb32b..0afb7cf 100644
 --- a/crates/larp-hle/src/settings/menu.rs
@@ -570,6 +1084,18 @@ index 49eb32b..0afb7cf 100644
      }
  
      #[test]
+diff --git a/crates/larp-shader/src/emit/by_hash.rs b/crates/larp-shader/src/emit/by_hash.rs
+index 3c4cd5d..91cf86c 100644
+--- a/crates/larp-shader/src/emit/by_hash.rs
++++ b/crates/larp-shader/src/emit/by_hash.rs
+@@ -152,6 +152,7 @@ fn code_rules_for_key(len: usize, fnv: u64, wave32: bool, clean_miss: bool) -> i
+         .chain(water_tap_rules(len, fnv, water_taps_enabled))
+ }
+ 
++#[cfg(test)]
+ fn code_rules_with(len: usize, fnv: u64, sun_pack: impl Fn() -> bool) -> impl Iterator<Item = &'static Code> {
+     code_rules_with_policy(len, fnv, sun_pack, super::host_uses_wave32(), fnv == PHONE_LUX_FNV && super::sites::missed())
+ }
 diff --git a/crates/larp-shader/src/emit/mod.rs b/crates/larp-shader/src/emit/mod.rs
 index b1abb5e..87d06ba 100644
 --- a/crates/larp-shader/src/emit/mod.rs
@@ -582,16 +1108,712 @@ index b1abb5e..87d06ba 100644
          }
      }
  
+diff --git a/crates/larp-shader/src/lib.rs b/crates/larp-shader/src/lib.rs
+index c7f59c4..a1321c5 100644
+--- a/crates/larp-shader/src/lib.rs
++++ b/crates/larp-shader/src/lib.rs
+@@ -72,6 +72,7 @@ pub fn sources() -> &'static [&'static str] {
+         include_str!("dxbc.rs"),
+         include_str!("dxil.rs"),
+         include_str!("emit/alike.rs"),
++        include_str!("emit/bary_gs.rs"),
+         include_str!("emit/bitcode.rs"),
+         include_str!("emit/bitcode/loops.rs"),
+         include_str!("emit/bitcode/opt.rs"),
+diff --git a/launcher/src-tauri/src/pcsetup.rs b/launcher/src-tauri/src/pcsetup.rs
+index 79fca7a..16ea99e 100644
+--- a/launcher/src-tauri/src/pcsetup.rs
++++ b/launcher/src-tauri/src/pcsetup.rs
+@@ -411,7 +411,7 @@ fn check_nvprofile(facts: &Facts, exe: &Path, root: &Path) -> Option<Check> {
+     if facts.vendor != 0x10de {
+         return None;
+     }
+-    let title = "NVIDIA shader cache profile";
++    let title = "NVIDIA shader heap profile";
+     let code = command(exe).current_dir(root).arg("nvprofile").status().ok()?.code();
+     Some(match code {
+         Some(0) => Check::new("nvprofile", title, Status::Ok, "The NVIDIA shader heap profile bit is set for vodka.exe. The actual heap size is not verified."),
+@@ -912,7 +912,7 @@ pub fn apply(id: &str, config: &Config, root: &Path) -> Result<String> {
+                 bail!(reason);
+             }
+             if crate::process::run_nvprofile_elevated(exe, root) {
+-                Ok("NVIDIA shader cache profile applied.".into())
++                Ok("NVIDIA shader heap profile applied.".into())
+             } else {
+                 bail!("The NVIDIA profile was not applied (administrator approval canceled or failed).")
+             }
+diff --git a/launcher/src/controls.ts b/launcher/src/controls.ts
+index ee9018a..7f4de06 100644
+--- a/launcher/src/controls.ts
++++ b/launcher/src/controls.ts
+@@ -281,7 +281,7 @@ export const launchFields: LaunchFieldMeta[] = [
+   {
+     key: 'streamBudget',
+     label: 'Stream Budget',
+-    description: 'Memory for loading textures and objects.',
++    description: 'Target for streaming texture and object categories, not a hard VRAM or total streaming-pool limit.',
+     control: 'integer',
+     min: 1,
+     placeholder: 'Default',
+@@ -290,7 +290,7 @@ export const launchFields: LaunchFieldMeta[] = [
+   {
+     key: 'cardBudget',
+     label: 'Video memory limit',
+-    description: 'Limits how much video memory the game can use.',
++    description: 'VRAM management target, not a hard allocation cap. Too low may cause stalls or device removal.',
+     control: 'integer',
+     min: 1,
+     placeholder: 'Default',
+diff --git a/launcher/src/locales/ar.ts b/launcher/src/locales/ar.ts
+index 50933e8..6dcdcb1 100644
+--- a/launcher/src/locales/ar.ts
++++ b/launcher/src/locales/ar.ts
+@@ -500,7 +500,7 @@ export default {
+   "Lighting quality": "جودة الإضاءة",
+   "Limits FPS for steadier motion.": "يحدّ من معدل الإطارات لحركة أكثر استقرارًا.",
+   "Limits how far moving objects blur.": "يحدّ من امتداد ضبابية الأجسام المتحركة.",
+-  "Limits how much video memory the game can use.": "يحدّد أقصى مقدار من ذاكرة الفيديو يمكن للعبة استخدامه.",
++  "VRAM management target, not a hard allocation cap. Too low may cause stalls or device removal.": "هدف إدارة ذاكرة الفيديو وليس حدًا صارمًا للتخصيص. قد تؤدي القيمة المنخفضة جدًا إلى توقفات أو فقدان الجهاز.",
+   "Live game stats": "إحصاءات اللعبة المباشرة",
+   "Live reload is off.": "إعادة التحميل التلقائية معطّلة.",
+   "Loading bindings.ini…": "جارٍ تحميل bindings.ini…",
+@@ -527,7 +527,7 @@ export default {
+   "Maximize window": "تكبير النافذة",
+   "Medium": "متوسط",
+   "Memory and disk": "الذاكرة والقرص",
+-  "Memory for loading textures and objects.": "الذاكرة المخصصة لتحميل الخامات والأجسام.",
++  "Target for streaming texture and object categories, not a hard VRAM or total streaming-pool limit.": "الهدف لفئات بث الخامات والأجسام، وليس حدًا صارمًا لذاكرة الفيديو أو إجمالي تجمع البث.",
+   "Menu & Map Mouse Cursor": "مؤشر الماوس في القوائم والخريطة",
+   "Menu": "القائمة",
+   "Menus & D-Pad": "القوائم ولوحة الاتجاهات",
+@@ -560,10 +560,10 @@ export default {
+   "NVIDIA Driver Shader Profile": "ملف تعريف المظللات لبرنامج تشغيل NVIDIA",
+   "NVIDIA Shader Profile finished": "اكتمل تطبيق ملف تعريف مظللات NVIDIA",
+   "NVIDIA driver": "برنامج تشغيل NVIDIA",
+-  "NVIDIA shader cache profile": "ملف تعريف التخزين المؤقت لمظللات NVIDIA",
++  "NVIDIA shader heap profile": "ملف تعريف كومة تظليل NVIDIA",
+   "NVIDIA shader profile needs no changes": "لا يلزم تعديل ملف تعريف مظللات NVIDIA",
+   "NVIDIA shader profile requires administrator rights": "يتطلب ملف تعريف مظللات NVIDIA صلاحيات المسؤول",
+-  "NVIDIA shader cache profile applied.": "طُبّق ملف تعريف التخزين المؤقت لمظللات NVIDIA.",
++  "NVIDIA shader heap profile applied.": "تم تطبيق ملف تعريف كومة تظليل NVIDIA.",
+   "Native / DLAA": "الدقة الأصلية / DLAA",
+   "Native 1:1 Mouse Aim": "تصويب أصلي بالماوس بنسبة 1:1",
+   "Native PC Actions": "أوامر الكمبيوتر الأصلية",
+diff --git a/launcher/src/locales/de.ts b/launcher/src/locales/de.ts
+index 918721a..ae30615 100644
+--- a/launcher/src/locales/de.ts
++++ b/launcher/src/locales/de.ts
+@@ -520,7 +520,7 @@ export default {
+   "Lighting quality": "Beleuchtungsqualität",
+   "Limits FPS for steadier motion.": "Begrenzt die FPS für gleichmäßigere Bewegungen.",
+   "Limits how far moving objects blur.": "Begrenzt die Unschärfe bewegter Objekte.",
+-  "Limits how much video memory the game can use.": "Begrenzt den Grafikspeicher, den das Spiel nutzen darf.",
++  "VRAM management target, not a hard allocation cap. Too low may cause stalls or device removal.": "Zielwert für die VRAM-Verwaltung, kein hartes Zuweisungslimit. Zu niedrige Werte können Stocken oder Geräteverlust verursachen.",
+   "Live game stats": "Live-Spielstatistiken",
+   "Loading bindings.ini…": "bindings.ini wird geladen…",
+   "Loads faster but new areas may stutter the first time.": "Verkürzt die Ladezeit. Beim ersten Betreten neuer Gebiete kann es ruckeln.",
+@@ -546,7 +546,7 @@ export default {
+   "Maximize window": "Fenster maximieren",
+   "Medium": "Mittel",
+   "Memory and disk": "Arbeitsspeicher und Laufwerk",
+-  "Memory for loading textures and objects.": "Speicher zum Laden von Texturen und Objekten.",
++  "Target for streaming texture and object categories, not a hard VRAM or total streaming-pool limit.": "Zielwert für Streaming-Kategorien von Texturen und Objekten, kein hartes VRAM- oder Gesamtpool-Limit.",
+   "Menu & Map Mouse Cursor": "Mauszeiger in Menüs und auf der Karte",
+   "Menu": "Menü",
+   "Menus & D-Pad": "Menüs & Steuerkreuz",
+@@ -577,10 +577,10 @@ export default {
+   "NVIDIA Driver Shader Profile": "NVIDIA-Treiberprofil für Shader",
+   "NVIDIA Shader Profile finished": "NVIDIA-Shader-Profil angewendet",
+   "NVIDIA driver": "NVIDIA-Treiber",
+-  "NVIDIA shader cache profile": "NVIDIA-Profil für den Shader-Cache",
++  "NVIDIA shader heap profile": "NVIDIA-Shader-Heap-Profil",
+   "NVIDIA shader profile needs no changes": "Das NVIDIA-Shader-Profil benötigt keine Änderungen",
+   "NVIDIA shader profile requires administrator rights": "Für das NVIDIA-Shader-Profil sind Administratorrechte erforderlich",
+-  "NVIDIA shader cache profile applied.": "NVIDIA-Profil für den Shader-Cache angewendet.",
++  "NVIDIA shader heap profile applied.": "NVIDIA-Shader-Heap-Profil angewendet.",
+   "Native / DLAA": "Nativ / DLAA",
+   "Native 1:1 Mouse Aim": "Natives 1:1-Zielen mit der Maus",
+   "Native PC Actions": "Native PC-Aktionen",
+diff --git a/launcher/src/locales/es.ts b/launcher/src/locales/es.ts
+index c9461d5..b707654 100644
+--- a/launcher/src/locales/es.ts
++++ b/launcher/src/locales/es.ts
+@@ -520,7 +520,7 @@ export default {
+   "Lighting quality": "Calidad de la iluminación",
+   "Limits FPS for steadier motion.": "Limita los FPS para lograr un movimiento más uniforme.",
+   "Limits how far moving objects blur.": "Limita la extensión del desenfoque de los objetos en movimiento.",
+-  "Limits how much video memory the game can use.": "Limita la memoria de video que puede usar el juego.",
++  "VRAM management target, not a hard allocation cap. Too low may cause stalls or device removal.": "Objetivo de gestión de VRAM, no un límite estricto de asignación. Un valor demasiado bajo puede causar bloqueos o pérdida del dispositivo.",
+   "Live game stats": "Estadísticas del juego en tiempo real",
+   "Loading bindings.ini…": "Cargando bindings.ini…",
+   "Loads faster but new areas may stutter the first time.": "Acelera la carga, pero puede haber tirones al visitar una zona por primera vez.",
+@@ -546,7 +546,7 @@ export default {
+   "Maximize window": "Maximizar ventana",
+   "Medium": "Medio",
+   "Memory and disk": "Memoria y disco",
+-  "Memory for loading textures and objects.": "Memoria para cargar texturas y objetos.",
++  "Target for streaming texture and object categories, not a hard VRAM or total streaming-pool limit.": "Objetivo de las categorías de transmisión de texturas y objetos, no un límite estricto de VRAM ni del grupo total.",
+   "Menu & Map Mouse Cursor": "Cursor del ratón en menús y mapa",
+   "Menu": "Menú",
+   "Menus & D-Pad": "Menús y cruceta",
+@@ -577,10 +577,10 @@ export default {
+   "NVIDIA Driver Shader Profile": "Perfil de shaders del controlador de NVIDIA",
+   "NVIDIA Shader Profile finished": "Perfil de shaders de NVIDIA aplicado",
+   "NVIDIA driver": "Controlador de NVIDIA",
+-  "NVIDIA shader cache profile": "Perfil de caché de shaders de NVIDIA",
++  "NVIDIA shader heap profile": "Perfil del heap de shaders de NVIDIA",
+   "NVIDIA shader profile needs no changes": "El perfil de shaders de NVIDIA no necesita cambios",
+   "NVIDIA shader profile requires administrator rights": "El perfil de shaders de NVIDIA requiere permisos de administrador",
+-  "NVIDIA shader cache profile applied.": "Se aplicó el perfil de caché de shaders de NVIDIA.",
++  "NVIDIA shader heap profile applied.": "Perfil del heap de shaders de NVIDIA aplicado.",
+   "Native / DLAA": "Nativa / DLAA",
+   "Native 1:1 Mouse Aim": "Apuntado nativo 1:1 con ratón",
+   "Native PC Actions": "Acciones nativas de PC",
+diff --git a/launcher/src/locales/fr.ts b/launcher/src/locales/fr.ts
+index 6163f99..dabb279 100644
+--- a/launcher/src/locales/fr.ts
++++ b/launcher/src/locales/fr.ts
+@@ -611,7 +611,7 @@ export default {
+   "Lighting quality": "Qualité de l’éclairage",
+   "Limits FPS for steadier motion.": "Limite les FPS pour des mouvements plus réguliers.",
+   "Limits how far moving objects blur.": "Limite la longueur des traînées floues derrière les objets en mouvement.",
+-  "Limits how much video memory the game can use.": "Limite la quantité de mémoire vidéo que le jeu peut utiliser.",
++  "VRAM management target, not a hard allocation cap. Too low may cause stalls or device removal.": "Cible de gestion de la VRAM, pas une limite stricte d’allocation. Une valeur trop basse peut causer des blocages ou une perte du périphérique.",
+   "Live game stats": "Statistiques de jeu en direct",
+   "Loading bindings.ini…": "Chargement de bindings.ini…",
+   "Loads faster but new areas may stutter the first time.": "Accélère le chargement, mais des saccades peuvent survenir lors de la première visite d’une zone.",
+@@ -645,7 +645,7 @@ export default {
+   "Medium": "Moyen",
+   "Memory and disk": "Mémoire et disque",
+   "Memory budget of hair on the card.": "Budget mémoire des cheveux sur la carte graphique.",
+-  "Memory for loading textures and objects.": "Mémoire réservée au chargement des textures et des objets.",
++  "Target for streaming texture and object categories, not a hard VRAM or total streaming-pool limit.": "Cible des catégories de streaming de textures et objets, pas une limite stricte de VRAM ni du pool total.",
+   "Menu": "Menu",
+   "Menu & Map Mouse Cursor": "Curseur de souris des menus et de la carte",
+   "Menus & D-Pad": "Menus et croix directionnelle",
+@@ -678,8 +678,8 @@ export default {
+   "NVIDIA Driver Shader Profile": "Profil de shaders du pilote NVIDIA",
+   "NVIDIA Shader Profile finished": "Profil de shaders NVIDIA terminé",
+   "NVIDIA driver": "Pilote NVIDIA",
+-  "NVIDIA shader cache profile": "Profil du cache de shaders NVIDIA",
+-  "NVIDIA shader cache profile applied.": "Profil du cache de shaders NVIDIA appliqué.",
++  "NVIDIA shader heap profile": "Profil du tas de shaders NVIDIA",
++  "NVIDIA shader heap profile applied.": "Profil du tas de shaders NVIDIA appliqué.",
+   "NVIDIA shader profile needs no changes": "Le profil de shaders NVIDIA n’a besoin d’aucune modification",
+   "NVIDIA shader profile requires administrator rights": "Le profil de shaders NVIDIA nécessite les droits administrateur",
+   "Native": "Natif",
+diff --git a/launcher/src/locales/it.ts b/launcher/src/locales/it.ts
+index a0b5f55..483381b 100644
+--- a/launcher/src/locales/it.ts
++++ b/launcher/src/locales/it.ts
+@@ -520,7 +520,7 @@ export default {
+   "Lighting quality": "Qualità dell’illuminazione",
+   "Limits FPS for steadier motion.": "Limita gli FPS per una fluidità più costante.",
+   "Limits how far moving objects blur.": "Limita l’estensione della sfocatura degli oggetti in movimento.",
+-  "Limits how much video memory the game can use.": "Limita la memoria video che il gioco può usare.",
++  "VRAM management target, not a hard allocation cap. Too low may cause stalls or device removal.": "Obiettivo di gestione della VRAM, non un limite rigido di allocazione. Un valore troppo basso può causare blocchi o perdita del dispositivo.",
+   "Live game stats": "Statistiche di gioco in tempo reale",
+   "Loading bindings.ini…": "Caricamento di bindings.ini…",
+   "Loads faster but new areas may stutter the first time.": "Riduce i tempi di caricamento, ma la prima volta che entri in una nuova zona il gioco potrebbe andare a scatti.",
+@@ -546,7 +546,7 @@ export default {
+   "Maximize window": "Ingrandisci finestra",
+   "Medium": "Medio",
+   "Memory and disk": "Memoria e disco",
+-  "Memory for loading textures and objects.": "Memoria per caricare texture e oggetti.",
++  "Target for streaming texture and object categories, not a hard VRAM or total streaming-pool limit.": "Obiettivo delle categorie di streaming di texture e oggetti, non un limite rigido della VRAM o del pool totale.",
+   "Menu & Map Mouse Cursor": "Puntatore del mouse nei menu e sulla mappa",
+   "Menu": "Menu",
+   "Menus & D-Pad": "Menu e croce direzionale",
+@@ -577,10 +577,10 @@ export default {
+   "NVIDIA Driver Shader Profile": "Profilo shader del driver NVIDIA",
+   "NVIDIA Shader Profile finished": "Profilo shader NVIDIA applicato",
+   "NVIDIA driver": "Driver NVIDIA",
+-  "NVIDIA shader cache profile": "Profilo cache shader NVIDIA",
++  "NVIDIA shader heap profile": "Profilo heap shader NVIDIA",
+   "NVIDIA shader profile needs no changes": "Il profilo shader NVIDIA non richiede modifiche",
+   "NVIDIA shader profile requires administrator rights": "Il profilo shader NVIDIA richiede i privilegi di amministratore",
+-  "NVIDIA shader cache profile applied.": "Profilo cache shader NVIDIA applicato.",
++  "NVIDIA shader heap profile applied.": "Profilo heap shader NVIDIA applicato.",
+   "Native / DLAA": "Nativa / DLAA",
+   "Native 1:1 Mouse Aim": "Mira nativa 1:1 con il mouse",
+   "Native PC Actions": "Azioni native per PC",
+diff --git a/launcher/src/locales/ko.ts b/launcher/src/locales/ko.ts
+index f017d67..f17597b 100644
+--- a/launcher/src/locales/ko.ts
++++ b/launcher/src/locales/ko.ts
+@@ -573,7 +573,7 @@ export default {
+   "Lighting quality": "조명 품질",
+   "Limits FPS for steadier motion.": "FPS를 제한해 움직임을 일정하게 유지합니다.",
+   "Limits how far moving objects blur.": "움직이는 물체의 잔상이 퍼지는 거리를 제한합니다.",
+-  "Limits how much video memory the game can use.": "게임에서 사용할 수 있는 비디오 메모리의 양을 제한합니다.",
++  "VRAM management target, not a hard allocation cap. Too low may cause stalls or device removal.": "VRAM 관리 목표값이며 강제 할당 제한이 아닙니다. 너무 낮으면 멈춤이나 장치 제거 오류가 발생할 수 있습니다.",
+   "Live game stats": "실시간 게임 통계",
+   "Live reload is off.": "스크립트 자동 갱신이 꺼져 있습니다.",
+   "Loading bindings.ini…": "bindings.ini 불러오는 중…",
+@@ -607,7 +607,7 @@ export default {
+   "Medium": "중간",
+   "Memory and disk": "메모리 및 디스크",
+   "Memory budget of hair on the card.": "머리카락 시뮬레이션·렌더링에 할당되는 VRAM 예산입니다.",
+-  "Memory for loading textures and objects.": "텍스처와 물체를 불러올 때 쓰는 메모리입니다.",
++  "Target for streaming texture and object categories, not a hard VRAM or total streaming-pool limit.": "텍스처와 오브젝트 스트리밍 범주의 목표값이며, VRAM이나 전체 스트리밍 풀의 강제 제한값이 아닙니다.",
+   "Menu": "메뉴",
+   "Menu & Map Mouse Cursor": "메뉴 및 지도 마우스 커서",
+   "Menus & D-Pad": "메뉴 및 십자키",
+@@ -642,8 +642,8 @@ export default {
+   "NVIDIA Driver Shader Profile": "NVIDIA 드라이버 셰이더 프로필",
+   "NVIDIA Shader Profile finished": "NVIDIA 셰이더 프로필 적용 완료",
+   "NVIDIA driver": "NVIDIA 드라이버",
+-  "NVIDIA shader cache profile": "NVIDIA 셰이더 캐시 프로필",
+-  "NVIDIA shader cache profile applied.": "NVIDIA 셰이더 캐시 프로필을 적용했습니다.",
++  "NVIDIA shader heap profile": "NVIDIA 셰이더 힙 프로필",
++  "NVIDIA shader heap profile applied.": "NVIDIA 셰이더 힙 프로필이 적용되었습니다.",
+   "NVIDIA shader profile needs no changes": "NVIDIA 셰이더 프로필 변경 불필요",
+   "NVIDIA shader profile requires administrator rights": "NVIDIA 셰이더 프로필 적용에는 관리자 권한이 필요합니다",
+   "Native": "네이티브",
+diff --git a/launcher/src/locales/pl.ts b/launcher/src/locales/pl.ts
+index 4527e60..0c7ff69 100644
+--- a/launcher/src/locales/pl.ts
++++ b/launcher/src/locales/pl.ts
+@@ -520,7 +520,7 @@ export default {
+   "Lighting quality": "Jakość oświetlenia",
+   "Limits FPS for steadier motion.": "Ogranicza liczbę FPS, by ruch był bardziej płynny.",
+   "Limits how far moving objects blur.": "Ogranicza zasięg rozmycia poruszających się obiektów.",
+-  "Limits how much video memory the game can use.": "Ogranicza ilość pamięci wideo dostępnej dla gry.",
++  "VRAM management target, not a hard allocation cap. Too low may cause stalls or device removal.": "Cel zarządzania VRAM, nie sztywny limit alokacji. Zbyt niska wartość może powodować zacięcia lub utratę urządzenia.",
+   "Live game stats": "Statystyki gry na żywo",
+   "Loading bindings.ini…": "Wczytywanie bindings.ini…",
+   "Loads faster but new areas may stutter the first time.": "Przyspiesza wczytywanie, ale przy pierwszej wizycie w nowym miejscu gra może się przycinać.",
+@@ -546,7 +546,7 @@ export default {
+   "Maximize window": "Maksymalizuj okno",
+   "Medium": "Średnia",
+   "Memory and disk": "Pamięć i dysk",
+-  "Memory for loading textures and objects.": "Pamięć do wczytywania tekstur i obiektów.",
++  "Target for streaming texture and object categories, not a hard VRAM or total streaming-pool limit.": "Cel dla kategorii strumieniowania tekstur i obiektów, a nie sztywny limit VRAM lub całej puli.",
+   "Menu & Map Mouse Cursor": "Kursor myszy w menu i na mapie",
+   "Menu": "Menu",
+   "Menus & D-Pad": "Menu i krzyżak",
+@@ -577,10 +577,10 @@ export default {
+   "NVIDIA Driver Shader Profile": "Profil shaderów w sterowniku NVIDIA",
+   "NVIDIA Shader Profile finished": "Zastosowano profil shaderów NVIDIA",
+   "NVIDIA driver": "Sterownik NVIDIA",
+-  "NVIDIA shader cache profile": "Profil pamięci podręcznej shaderów NVIDIA",
++  "NVIDIA shader heap profile": "Profil sterty shaderów NVIDIA",
+   "NVIDIA shader profile needs no changes": "Profil shaderów NVIDIA nie wymaga zmian",
+   "NVIDIA shader profile requires administrator rights": "Profil shaderów NVIDIA wymaga uprawnień administratora",
+-  "NVIDIA shader cache profile applied.": "Zastosowano profil pamięci podręcznej shaderów NVIDIA.",
++  "NVIDIA shader heap profile applied.": "Zastosowano profil sterty shaderów NVIDIA.",
+   "Native / DLAA": "Natywna / DLAA",
+   "Native 1:1 Mouse Aim": "Natywne celowanie myszą 1:1",
+   "Native PC Actions": "Natywne akcje na PC",
+diff --git a/launcher/src/locales/pt-BR.ts b/launcher/src/locales/pt-BR.ts
+index d94f66a..0ebec31 100644
+--- a/launcher/src/locales/pt-BR.ts
++++ b/launcher/src/locales/pt-BR.ts
+@@ -520,7 +520,7 @@ export default {
+   "Lighting quality": "Qualidade da iluminação",
+   "Limits FPS for steadier motion.": "Limita o FPS para manter o movimento estável.",
+   "Limits how far moving objects blur.": "Limita a extensão do desfoque de objetos em movimento.",
+-  "Limits how much video memory the game can use.": "Limita a memória de vídeo que o jogo pode usar.",
++  "VRAM management target, not a hard allocation cap. Too low may cause stalls or device removal.": "Meta de gerenciamento de VRAM, não um limite rígido de alocação. Um valor muito baixo pode causar travamentos ou perda do dispositivo.",
+   "Live game stats": "Estatísticas do jogo em tempo real",
+   "Loading bindings.ini…": "Carregando bindings.ini…",
+   "Loads faster but new areas may stutter the first time.": "Carrega mais rápido, mas pode haver engasgos na primeira visita a cada área.",
+@@ -546,7 +546,7 @@ export default {
+   "Maximize window": "Maximizar janela",
+   "Medium": "Médio",
+   "Memory and disk": "Memória e disco",
+-  "Memory for loading textures and objects.": "Memória para carregar texturas e objetos.",
++  "Target for streaming texture and object categories, not a hard VRAM or total streaming-pool limit.": "Meta para categorias de streaming de texturas e objetos, não um limite rígido de VRAM ou do pool total.",
+   "Menu & Map Mouse Cursor": "Cursor do mouse nos menus e no mapa",
+   "Menu": "Menu",
+   "Menus & D-Pad": "Menus e direcional",
+@@ -577,10 +577,10 @@ export default {
+   "NVIDIA Driver Shader Profile": "Perfil de shaders do driver NVIDIA",
+   "NVIDIA Shader Profile finished": "Perfil de shaders da NVIDIA aplicado",
+   "NVIDIA driver": "Driver da NVIDIA",
+-  "NVIDIA shader cache profile": "Perfil de cache de shaders da NVIDIA",
++  "NVIDIA shader heap profile": "Perfil de heap de shaders da NVIDIA",
+   "NVIDIA shader profile needs no changes": "O perfil de shaders da NVIDIA não precisa de alterações",
+   "NVIDIA shader profile requires administrator rights": "O perfil de shaders da NVIDIA requer permissões de administrador",
+-  "NVIDIA shader cache profile applied.": "Perfil de cache de shaders da NVIDIA aplicado.",
++  "NVIDIA shader heap profile applied.": "Perfil de heap de shaders da NVIDIA aplicado.",
+   "Native / DLAA": "Nativo / DLAA",
+   "Native 1:1 Mouse Aim": "Mira nativa 1:1 com o mouse",
+   "Native PC Actions": "Ações nativas de PC",
+diff --git a/launcher/src/locales/ru.ts b/launcher/src/locales/ru.ts
+index 98b3b73..d0f062c 100644
+--- a/launcher/src/locales/ru.ts
++++ b/launcher/src/locales/ru.ts
+@@ -591,7 +591,7 @@ export default {
+   "Lighting quality": "Качество освещения",
+   "Limits FPS for steadier motion.": "Ограничивает FPS для более плавного движения.",
+   "Limits how far moving objects blur.": "Ограничивает длину размытого следа за движущимися объектами.",
+-  "Limits how much video memory the game can use.": "Ограничивает объём видеопамяти, доступный игре.",
++  "VRAM management target, not a hard allocation cap. Too low may cause stalls or device removal.": "Целевой объём управления VRAM, а не жёсткий предел выделения. Слишком низкое значение может вызвать зависания или потерю устройства.",
+   "Live game stats": "Показатели игры в реальном времени",
+   "Live reload is off.": "Автоперезагрузка скриптов отключена.",
+   "Loading bindings.ini…": "Загрузка bindings.ini…",
+@@ -625,7 +625,7 @@ export default {
+   "Medium": "Средний",
+   "Memory and disk": "Память и диски",
+   "Memory budget of hair on the card.": "Лимит видеопамяти для волос.",
+-  "Memory for loading textures and objects.": "Память для загрузки текстур и объектов.",
++  "Target for streaming texture and object categories, not a hard VRAM or total streaming-pool limit.": "Целевой объём для категорий потоковой загрузки текстур и объектов, а не жёсткий лимит VRAM или всего пула.",
+   "Menu": "Меню",
+   "Menu & Map Mouse Cursor": "Курсор мыши в меню и на карте",
+   "Menus & D-Pad": "Меню и крестовина",
+@@ -663,8 +663,8 @@ export default {
+   "NVIDIA Driver Shader Profile": "Профиль шейдеров NVIDIA",
+   "NVIDIA Shader Profile finished": "Применение профиля шейдеров NVIDIA завершено",
+   "NVIDIA driver": "Драйвер NVIDIA",
+-  "NVIDIA shader cache profile": "Профиль кэша шейдеров NVIDIA",
+-  "NVIDIA shader cache profile applied.": "Профиль кэша шейдеров NVIDIA применён.",
++  "NVIDIA shader heap profile": "Профиль кучи шейдеров NVIDIA",
++  "NVIDIA shader heap profile applied.": "Профиль кучи шейдеров NVIDIA применён.",
+   "NVIDIA shader profile needs no changes": "Профиль шейдеров NVIDIA менять не нужно",
+   "NVIDIA shader profile requires administrator rights": "Для применения профиля шейдеров NVIDIA нужны права администратора",
+   "Native": "Исходное разрешение",
+diff --git a/launcher/src/locales/tr.ts b/launcher/src/locales/tr.ts
+index 77b5f1b..631dfea 100644
+--- a/launcher/src/locales/tr.ts
++++ b/launcher/src/locales/tr.ts
+@@ -500,7 +500,7 @@ export default {
+   "Lighting quality": "Aydınlatma kalitesi",
+   "Limits FPS for steadier motion.": "Daha tutarlı hareket için FPS'yi sınırlar.",
+   "Limits how far moving objects blur.": "Hareketli nesnelerin bulanıklık mesafesini sınırlar.",
+-  "Limits how much video memory the game can use.": "Oyunun kullanabileceği ekran kartı belleğini sınırlar.",
++  "VRAM management target, not a hard allocation cap. Too low may cause stalls or device removal.": "VRAM yönetim hedefidir, kesin ayırma sınırı değildir. Çok düşük değer takılmaya veya aygıtın kaybolmasına neden olabilir.",
+   "Live game stats": "Canlı oyun istatistikleri",
+   "Live reload is off.": "Betikleri otomatik yeniden yükleme kapalı.",
+   "Loading bindings.ini…": "bindings.ini yükleniyor…",
+@@ -527,7 +527,7 @@ export default {
+   "Maximize window": "Pencereyi büyüt",
+   "Medium": "Orta",
+   "Memory and disk": "Bellek ve disk",
+-  "Memory for loading textures and objects.": "Doku ve nesneleri yüklemek için ayrılan bellek.",
++  "Target for streaming texture and object categories, not a hard VRAM or total streaming-pool limit.": "Doku ve nesne akış kategorileri için hedef, VRAM veya toplam akış havuzu için kesin bir sınır değildir.",
+   "Menu & Map Mouse Cursor": "Menü ve haritada fare imleci",
+   "Menu": "Menü",
+   "Menus & D-Pad": "Menüler ve yön tuşları",
+@@ -560,10 +560,10 @@ export default {
+   "NVIDIA Driver Shader Profile": "NVIDIA sürücü shader profili",
+   "NVIDIA Shader Profile finished": "NVIDIA shader profili uygulandı",
+   "NVIDIA driver": "NVIDIA sürücüsü",
+-  "NVIDIA shader cache profile": "NVIDIA shader önbelleği profili",
++  "NVIDIA shader heap profile": "NVIDIA shader heap profili",
+   "NVIDIA shader profile needs no changes": "NVIDIA shader profilinde değişiklik gerekmiyor",
+   "NVIDIA shader profile requires administrator rights": "NVIDIA shader profili için yönetici hakları gerekiyor",
+-  "NVIDIA shader cache profile applied.": "NVIDIA shader önbelleği profili uygulandı.",
++  "NVIDIA shader heap profile applied.": "NVIDIA shader heap profili uygulandı.",
+   "Native / DLAA": "Doğal / DLAA",
+   "Native 1:1 Mouse Aim": "Fareyle doğrudan 1:1 nişan",
+   "Native PC Actions": "Oyunun yerleşik PC kontrolleri",
+diff --git a/launcher/src/locales/zh-CN.ts b/launcher/src/locales/zh-CN.ts
+index 14e07d7..713c34e 100644
+--- a/launcher/src/locales/zh-CN.ts
++++ b/launcher/src/locales/zh-CN.ts
+@@ -564,7 +564,7 @@ export default {
+   "Lighting quality": "光照质量",
+   "Limits FPS for steadier motion.": "限制帧率，让画面更稳定。",
+   "Limits how far moving objects blur.": "限制移动物体的拖影长度。",
+-  "Limits how much video memory the game can use.": "限制游戏可用的显存。",
++  "VRAM management target, not a hard allocation cap. Too low may cause stalls or device removal.": "显存管理目标，不是硬性分配上限。设置过低可能造成卡顿或设备移除。",
+   "Live game stats": "实时游戏数据",
+   "Live reload is off.": "热重载已关闭。",
+   "Loading bindings.ini…": "正在加载 bindings.ini…",
+@@ -598,7 +598,7 @@ export default {
+   "Medium": "中",
+   "Memory and disk": "内存与磁盘",
+   "Memory budget of hair on the card.": "显卡上分配给头发的显存预算。",
+-  "Memory for loading textures and objects.": "用于加载纹理和物体的内存。",
++  "Target for streaming texture and object categories, not a hard VRAM or total streaming-pool limit.": "纹理和物体流送分类预算目标，不是显存或流送总池的硬上限。",
+   "Menu": "菜单键",
+   "Menu & Map Mouse Cursor": "菜单与地图鼠标光标",
+   "Menus & D-Pad": "菜单与方向键",
+@@ -633,8 +633,8 @@ export default {
+   "NVIDIA Driver Shader Profile": "NVIDIA 驱动着色器配置",
+   "NVIDIA Shader Profile finished": "NVIDIA 着色器配置已完成",
+   "NVIDIA driver": "NVIDIA 驱动程序",
+-  "NVIDIA shader cache profile": "NVIDIA 着色器缓存配置",
+-  "NVIDIA shader cache profile applied.": "已应用 NVIDIA 着色器缓存配置。",
++  "NVIDIA shader heap profile": "NVIDIA 着色器堆配置",
++  "NVIDIA shader heap profile applied.": "已应用 NVIDIA 着色器堆配置。",
+   "NVIDIA shader profile needs no changes": "NVIDIA 着色器配置无需修改",
+   "NVIDIA shader profile requires administrator rights": "应用 NVIDIA 着色器配置需要管理员权限",
+   "Native": "原生",
+diff --git a/launcher/src/locales/zh-TW.ts b/launcher/src/locales/zh-TW.ts
+index 13bd589..5f3f835 100644
+--- a/launcher/src/locales/zh-TW.ts
++++ b/launcher/src/locales/zh-TW.ts
+@@ -583,7 +583,7 @@ export default {
+   "Lighting quality": "光照品質",
+   "Limits FPS for steadier motion.": "限制影格率，讓畫面更穩定。",
+   "Limits how far moving objects blur.": "限制移動物體的殘影長度。",
+-  "Limits how much video memory the game can use.": "限制遊戲可用的顯示記憶體。",
++  "VRAM management target, not a hard allocation cap. Too low may cause stalls or device removal.": "顯示記憶體管理目標，並非硬性配置上限。設定過低可能造成卡頓或裝置移除。",
+   "Live game stats": "即時遊戲資料",
+   "Live reload is off.": "即時重新載入已關閉。",
+   "Loading bindings.ini…": "正在載入 bindings.ini…",
+@@ -617,7 +617,7 @@ export default {
+   "Medium": "中",
+   "Memory and disk": "記憶體與磁碟",
+   "Memory budget of hair on the card.": "顯示卡上分配給頭髮的視訊記憶體預算。",
+-  "Memory for loading textures and objects.": "用來載入材質和物件的記憶體。",
++  "Target for streaming texture and object categories, not a hard VRAM or total streaming-pool limit.": "材質和物件串流分類預算目標，並非顯示記憶體或串流總池的硬上限。",
+   "Menu": "選單鍵",
+   "Menu & Map Mouse Cursor": "選單與地圖滑鼠游標",
+   "Menus & D-Pad": "選單與方向鍵",
+@@ -652,8 +652,8 @@ export default {
+   "NVIDIA Driver Shader Profile": "NVIDIA 驅動著色器設定檔",
+   "NVIDIA Shader Profile finished": "NVIDIA 著色器配置已完成",
+   "NVIDIA driver": "NVIDIA 驅動程式",
+-  "NVIDIA shader cache profile": "NVIDIA 著色器快取設定檔",
+-  "NVIDIA shader cache profile applied.": "已套用 NVIDIA 著色器快取設定檔。",
++  "NVIDIA shader heap profile": "NVIDIA 著色器堆積設定",
++  "NVIDIA shader heap profile applied.": "已套用 NVIDIA 著色器堆積設定。",
+   "NVIDIA shader profile needs no changes": "NVIDIA 著色器配置無需修改",
+   "NVIDIA shader profile requires administrator rights": "應用 NVIDIA 著色器配置需要管理員許可權",
+   "Native": "原生",
 diff --git a/launcher/src/main.ts b/launcher/src/main.ts
-index 71f585d..f67b7db 100644
+index 71f585d..361656c 100644
 --- a/launcher/src/main.ts
 +++ b/launcher/src/main.ts
-@@ -276,7 +276,7 @@ function selectedRuntimes() {
+@@ -1,4 +1,4 @@
+-import { runtimePlan, vendor } from './runtimePlan'
++import { runtimePlan, vendor, dlssCandidate } from './runtimePlan'
+ import { updateFrameMetrics } from './frameMetrics'
+ import { renderMods, type ModChange, type ModList } from './mods'
+ import { ShaderStats } from './shaderStats'
+@@ -261,6 +261,10 @@ function isNvidiaGpu(): boolean {
+   return vendor(hardware) === 'nvidia'
+ }
+ 
++function isDlssGpu(): boolean {
++  return dlssCandidate(hardware)
++}
++
+ function isIntelGpu(): boolean {
+   return vendor(hardware) === 'intel'
+ }
+@@ -276,7 +280,7 @@ function selectedRuntimes() {
  function frameGenerationOptions(): SegmentedOption[] {
    const gen = settingValue('frame_generator')
    const xessNonIntel = gen === 'xess' && !isIntelGpu()
 -  const fsrOnly2x = gen === 'fsr' || gen === 'ditto'
-+  const fsrOnly2x = gen === 'fsr' || gen === 'ditto' || (gen === 'default' && (vendor(hardware) === 'amd' || vendor(hardware) === 'intel'))
++  const fsrOnly2x = gen === 'fsr' || gen === 'ditto' || (gen === 'default' && vendor(hardware) !== 'unknown' && !isDlssGpu())
    if (!xessNonIntel && !fsrOnly2x) return segmentedTitleControls.frame_generation
    const reason = fsrOnly2x
      ? 'FSR Frame Generation supports 2× only.'
+@@ -416,7 +420,7 @@ function getFieldDimState(key: string): { disabled: boolean; offHint?: string }
+   const fgOff = fg === 'default' || fg === 'off'
+   const gen = settingValue('frame_generator')
+ 
+-  if (!isNvidiaGpu() && ['dlssPreset', 'dlssInt8', 'ray_reconstruction', 'reflex', 'mfgUnlocker', 'useMfgUnlocker'].includes(key)) {
++  if ((!isDlssGpu() && ['dlssPreset', 'dlssInt8', 'ray_reconstruction', 'mfgUnlocker', 'useMfgUnlocker'].includes(key)) || (!isNvidiaGpu() && key === 'reflex')) {
+     return { disabled: true, offHint: t('DLSS needs an RTX card. FSR works on most GPUs.') }
+   }
+   if (key === 'upscaler_mode' || key === 'upscaler_sharpening') {
+@@ -980,7 +984,7 @@ function renderSegmentedHtml(
+   disabled = false,
+ ): string {
+   const label = kind === 'setting' ? definitions.get(key)?.label : launchFields.find(f => f.key === key)?.label
+-  if (!isNvidiaGpu() && (key === 'upscaler' || key === 'frame_generator')) {
++  if (!isDlssGpu() && (key === 'upscaler' || key === 'frame_generator')) {
+     options = options.filter(option => option.value !== 'dlss')
+     if (current === 'dlss') current = 'default'
+   }
+@@ -1055,7 +1059,7 @@ function isSeriesS(): boolean {
+ }
+ 
+ function nativeAvailable(): boolean {
+-  return allowsNative(config.launch.console, config.launch.resolution, settingValue('upscaler'), isNvidiaGpu())
++  return allowsNative(config.launch.console, config.launch.resolution, settingValue('upscaler'), isDlssGpu())
+ }
+ 
+ // Keep a saved Native preference when changing profile or resolution. Display
+@@ -1077,7 +1081,7 @@ function renderUpscalerModeSelectHtml(id: string, disabled = false): string {
+   const backend = settingValue('upscaler')
+   const opts = ['default', ...choices].map(mode => {
+     const label = mode === 'default' ? t('Auto') : formatChoiceLabel(mode)
+-    const size = renderDimensions(profile, resolution, mode, backend, isNvidiaGpu())
++    const size = renderDimensions(profile, resolution, mode, backend, isDlssGpu())
+     return [mode, size ? `${label} · \u2066${size}\u2069` : label]
+   })
+   return `
+@@ -1242,12 +1246,12 @@ function renderFirstRunSetup(): string {
+ }
+ 
+ function renderMfgBannerOnPlay(): string {
+-  if (!isNvidiaGpu()) return ''
++  if (!isDlssGpu()) return ''
+   const stack = dlssFgStackState()
+   const fgVal = settingValue('frame_generation')
+   const fgActive = fgVal !== 'default' && fgVal !== 'off'
+   const genVal = settingValue('frame_generator')
+-  const usingDlssFg = fgActive && genVal !== 'fsr' && genVal !== 'xess'
++  const usingDlssFg = fgActive && (genVal === 'default' || genVal === 'dlss')
+ 
+   if (!stack.checked) return ''
+ 
+@@ -1728,7 +1732,7 @@ function renderFieldByKey(key: string): string {
+ }
+ 
+ function renderUpscalingCallout(): string {
+-  const nvidia = isNvidiaGpu()
++  const nvidia = isDlssGpu()
+   const stack = dlssFgStackState()
+ 
+   if (!nvidia) {
+@@ -1737,7 +1741,7 @@ function renderUpscalingCallout(): string {
+         <div class="callout-body">
+           <span class="callout-icon">${icons.info}</span>
+           <p class="callout-text">
+-            ${vendor(hardware) === 'amd' ? tx('Use FSR on Radeon. DLSS requires an NVIDIA RTX card.') : tx('Try FSR Quality with 2× frame generation on AMD or Intel.')}
++            ${vendor(hardware) === 'amd' ? tx('Use FSR on Radeon. DLSS requires an NVIDIA RTX card.') : vendor(hardware) === 'intel' ? tx('Try FSR Quality with 2× frame generation on AMD or Intel.') : tx('DLSS needs an RTX card. FSR works on most GPUs.')}
+           </p>
+         </div>
+         <div class="callout-actions">
+@@ -3550,7 +3554,7 @@ function handleLaunchInput(target: HTMLInputElement | HTMLSelectElement, key: ke
+ }
+ 
+ function applyBestPreset(): void {
+-  const nvidia = isNvidiaGpu()
++  const nvidia = isDlssGpu()
+   if (nvidia) {
+     config.launch.useMfgUnlocker = true
+     void saveConfig(t('MFG-Unlocker: On')).catch(() => undefined)
+@@ -4009,7 +4013,7 @@ async function runAction(name: string, triggerBtn?: HTMLButtonElement): Promise<
+       const stack = dlssFgStackState()
+       const toInstall = stack.missingIds.length ? stack.missingIds : ['streamline', 'mfg']
+       await installRuntimeIds(toInstall)
+-      if (isNvidiaGpu()) {
++      if (isDlssGpu()) {
+         applyBestPreset()
+       }
+       break
+diff --git a/launcher/src/runtimePlan.ts b/launcher/src/runtimePlan.ts
+index 300ea3a..0e1a191 100644
+--- a/launcher/src/runtimePlan.ts
++++ b/launcher/src/runtimePlan.ts
+@@ -7,12 +7,18 @@ export function vendor(gpu?: Hardware): 'nvidia' | 'amd' | 'intel' | 'unknown' {
+     case 0x8086: return 'intel'
+   }
+   const name = gpu?.gpu ?? ''
+-  if (/nvidia|geforce|rtx|gtx/i.test(name)) return 'nvidia'
++  if (/nvidia|geforce|rtx|gtx|tesla|quadro/i.test(name)) return 'nvidia'
+   if (/amd|radeon/i.test(name)) return 'amd'
+   if (/intel|\barc\b/i.test(name)) return 'intel'
+   return 'unknown'
+ }
+ 
++export function dlssCandidate(gpu?: Hardware): boolean {
++  if (vendor(gpu) !== 'nvidia') return false
++  const name = gpu?.gpu ?? ''
++  return !/\b(?:gtx|gt\s+\d+|(?:tesla\s+)?(?:v100|p100|p40|p4|m40|m60|k80|k40|k20)|quadro\s+[kmp]\d+)\b/i.test(name)
++}
++
+ interface Selection {
+   upscaler: string
+   generator: string
+@@ -23,8 +29,7 @@ interface Selection {
+ }
+ 
+ export function runtimePlan(packages: Package[], gpu: Hardware | undefined, selected: Selection) {
+-  const target = vendor(gpu)
+-  const rtx = target === 'nvidia'
++  const rtx = dlssCandidate(gpu)
+   const automatic = rtx ? 'dlss' : 'fsr'
+   const provider = (value: string) =>
+     value === 'default' || (!rtx && value === 'dlss') ? automatic : value
+diff --git a/launcher/tests/localization.test.mjs b/launcher/tests/localization.test.mjs
+index b0398c7..aeb8c5b 100644
+--- a/launcher/tests/localization.test.mjs
++++ b/launcher/tests/localization.test.mjs
+@@ -100,7 +100,7 @@ test('PlayStation input uses one localized select and preserves effects while SD
+   const state = {
+     config, boot: { defaultLaunch: { ...config.launch } }, launchFields, dualsenseFields,
+     getLanguage, t, esc, tx: (...args) => esc(t(...args)), icons: {}, renderSwitch,
+-    HTMLInputElement: class {}, isNvidiaGpu: () => false, settingValue: () => 'default',
++    HTMLInputElement: class {}, isNvidiaGpu: () => false, isDlssGpu: () => false, settingValue: () => 'default',
+     packages: [sdl], runtimesChecked: true, refreshSettingsViewPreservingFocus() {},
+     saveConfig: async text => { notice = text },
+   }
+diff --git a/launcher/tests/mods.test.mjs b/launcher/tests/mods.test.mjs
+index db51061..80dd5d6 100644
+--- a/launcher/tests/mods.test.mjs
++++ b/launcher/tests/mods.test.mjs
+@@ -2,7 +2,7 @@ import assert from 'node:assert/strict'
+ import { registerHooks } from 'node:module'
+ import test from 'node:test'
+ import { LAUNCHER_LANGUAGES, setLanguage, t } from '../src/i18n.ts'
+-import { runtimePlan, vendor } from '../src/runtimePlan.ts'
++import { runtimePlan, vendor, dlssCandidate } from '../src/runtimePlan.ts'
+ 
+ registerHooks({
+   resolve(specifier, context, next) {
+@@ -72,6 +72,18 @@ test('only recommend packages needed by the selected GPU and features', () => {
+   assert.equal(vendor({ gpu: 'Intel Arc' }), 'intel')
+   assert.equal(vendor(), 'unknown')
+ })
++test('known legacy NVIDIA GPUs recommend FSR without disabling NVIDIA driver features', () => {
++  for (const gpu of ['GeForce GTX 1060', 'GeForce GT 1030', 'Tesla V100', 'Tesla M40', 'Quadro P4000']) {
++    const hardware = { gpu, vendorId: 0x10de }
++    assert.equal(vendor(hardware), 'nvidia')
++    assert.equal(dlssCandidate(hardware), false)
++    const plan = runtimePlan(packages, hardware, { ...settings, generation: '2x', unlocker: true })
++    assert.deepEqual(plan.recommended.map(p => p.id), ['agility', 'sdl', 'fsr'])
++  }
++  assert.equal(dlssCandidate({ gpu: 'NVIDIA RTX A4000', vendorId: 0x10de }), true)
++  assert.equal(dlssCandidate({ gpu: 'NVIDIA GeForce RTX 3060', vendorId: 0x10de }), true)
++  assert.equal(dlssCandidate({ vendorId: 0x10de }), true)
++})
+ test('an installed package with a mismatched hash still needs repair', () => {
+   const altered = packages.map(p => ({ ...p, status: p.id === 'fsr' ? 'Installed' : p.id === 'mfg' ? 'Missing' : p.status }))
+   const plan = runtimePlan(altered, { vendorId: 0x1002 }, settings)
+diff --git a/launcher/tests/setting-save.test.mjs b/launcher/tests/setting-save.test.mjs
+index 2ed0769..61c241d 100644
+--- a/launcher/tests/setting-save.test.mjs
++++ b/launcher/tests/setting-save.test.mjs
+@@ -4,12 +4,12 @@ import { createContext, Script } from 'node:vm'
+ import test from 'node:test'
+ import ts from 'typescript'
+ import { segmentedTitleControls, titleSwitchOff } from '../src/controls.ts'
+-import { vendor } from '../src/runtimePlan.ts'
++import { vendor, dlssCandidate } from '../src/runtimePlan.ts'
+ 
+ // Evaluate the real handlers from main.ts without booting Tauri (same pattern as rollback.test.mjs).
+ const src = ts.createSourceFile('main.ts', readFileSync(new URL('../src/main.ts', import.meta.url), 'utf8'), ts.ScriptTarget.Latest)
+ const names = [
+-  'saveTitleSetting', 'formatChoiceLabel', 'settingValue', 'frameGenerationOptions', 'isNvidiaGpu', 'isIntelGpu',
++  'saveTitleSetting', 'formatChoiceLabel', 'settingValue', 'frameGenerationOptions', 'isNvidiaGpu', 'isDlssGpu', 'isIntelGpu',
+   'detectHardware', 'compactGpuName', 'getFieldDimState', 'renderQuickGraphicsInner', 'renderTitleSettingRow', 'refreshSettings',
+ ]
+ const variables = ['TITLE_CASE', 'hardwarePending']
+@@ -29,7 +29,7 @@ function launcher(hardware, saved) {
+       ['hdr', { label: 'HDR' }], ['display_mode', { label: 'Display mode' }], ['texture_detail', { label: 'Texture detail' }],
+     ]),
+     segmentedTitleControls, titleSwitchOff, t: text => text, flashes: [],
+-    vendor, hardware,
++    vendor, dlssCandidate, hardware,
+     flushSettingWrites(message) {
+       state.flashes.push(message)
+       state.batch = { ...state.pendingSettingWrites }
+@@ -156,6 +156,18 @@ test('Auto on AMD, explicit FSR and XeSS off Intel clamp high multipliers', () =
+   }
+ })
+ 
++test('known GTX and Tesla V100 adapters use the FSR Auto multiplier limit', () => {
++  for (const gpu of ['NVIDIA GeForce GTX 1070', 'Tesla V100-SXM2-16GB', 'NVIDIA Quadro P4000']) {
++    const app = launcher({ vendorId: 0x10de, gpu }, { frame_generator: 'xess', frame_generation: '4x' })
++    app.saveTitleSetting('frame_generator', 'default')
++    assert.deepEqual(app.batch, { frame_generator: 'default', frame_generation: '2x' })
++    assert.ok(app.isNvidiaGpu())
++    assert.ok(!app.isDlssGpu())
++  }
++  const rtx = launcher({ vendorId: 0x10de, gpu: 'NVIDIA GeForce RTX 3060' }, { frame_generator: 'xess', frame_generation: '4x' })
++  rtx.saveTitleSetting('frame_generator', 'default')
++  assert.deepEqual(rtx.batch, { frame_generator: 'default' })
++})
+ test('Auto preserves the multiplier on NVIDIA and unknown GPUs, and valid choices stay untouched', () => {
+   for (const [gpu, generator, amount] of [
+     [nvidia, 'default', '4x'], [undefined, 'default', '4x'], [{ gpu: 'Unknown' }, 'default', '4x'],

@@ -20,6 +20,9 @@ FIELDS = {
     "shader_container_mib": "shader cache containers",
     "shader_translation_mib": "shader cache translations",
     "retire_objects": "retirement queue objects",
+    "unretired_submission_tags": "unretired submission tags",
+    "graphics_fence_backlog": "graphics queue fence backlog",
+    "compute_fence_backlog": "compute queue fence backlog",
     "heap_free_mib": "free in the layer's heaps on the card",
     "texture_heap_free_mib": "free in the streamed textures' heaps",
 }
@@ -31,15 +34,20 @@ def decode(data):
     return data.decode("utf-8-sig", errors="replace")
 
 
-def samples(data):
+def sample_sessions(data):
     text = re.sub(r"\x1b\[\s*[\d;\s]*m", "", decode(data))
-    result = {}
-    for block in re.split(r"(?=^\d{4}-\d{2}-\d{2}T)", text, flags=re.M):
+    sessions = []
+    # The launcher tags runtime records; bare console logs omit the tag.
+    record_start = r"(?=^(?:\[(?:stdout|stderr)\][ \t]+)?\d{4}-\d{2}-\d{2}T)"
+    for block in re.split(record_start, text, flags=re.M):
         block = re.sub(r"\s+", " ", block)
         match = re.search(r"session watch .*?minute (\d+):", block)
         if not match:
             continue
         minute = int(match[1])
+        # The minute counter starts over when the runtime restarts.
+        if not sessions or minute <= sessions[-1][-1]["minute"]:
+            sessions.append([])
         point = {"minute": minute}
         fps = re.search(r"in the world ([\d.]+) fps", block)
         if fps:
@@ -49,8 +57,8 @@ def samples(data):
             found = re.search(pattern + r"\s+(-?\d+)", block)
             if found:
                 point[key] = int(found[1])
-        result[minute] = point
-    return list(sorted(result.values(), key=lambda point: point["minute"]))
+        sessions[-1].append(point)
+    return sessions
 
 
 def report(points, warmup=10, window=10):
@@ -83,11 +91,21 @@ def main():
     parser.add_argument("log", type=Path)
     parser.add_argument("--warmup", type=int, default=10)
     parser.add_argument("--window", type=int, default=10)
+    parser.add_argument("--samples", action="store_true",
+                        help="show all minute samples, even for short runs; a minute reset starts a new session")
     args = parser.parse_args()
     if args.warmup < 0 or args.window < 2:
         parser.error("warmup must be nonnegative and window must be at least two")
-    points = samples(args.log.read_bytes())
-    print(json.dumps(report(points, args.warmup, args.window), indent=2))
+    sessions = sample_sessions(args.log.read_bytes())
+    if args.samples:
+        result = {"sessions": sessions}
+    else:
+        reports = [report(points, args.warmup, args.window) for points in sessions]
+        if len(reports) > 1:
+            result = {"status": "multiple_sessions", "sessions": reports}
+        else:
+            result = reports[0] if reports else report([])
+    print(json.dumps(result, indent=2))
 
 
 if __name__ == "__main__":
