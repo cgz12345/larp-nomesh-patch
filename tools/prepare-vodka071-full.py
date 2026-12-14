@@ -147,7 +147,11 @@ def main():
         if result.returncode not in (0, 1):
             raise RuntimeError(f"merge failed: {result.returncode}")
         resolve(merge, report)
+        followup = HERE / "vodka071_merge" / "integration.patch"
+        git(merge, "apply", "--check", str(followup))
+        git(merge, "apply", str(followup))
         git(merge, "add", "-A")
+        snapshot(merge, report.parent / "review-source.zip")
         tree = output(merge, "write-tree").strip()
         shutil.copytree(merge, dest, ignore=shutil.ignore_patterns(".git"))
         write_json(ledger, dict(vodka_commit=TARGET, previous_vodka_commit=BASE,

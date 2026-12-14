@@ -1,0 +1,396 @@
+diff --git a/crates/larp-gpu/src/descriptor/host.rs b/crates/larp-gpu/src/descriptor/host.rs
+index 2b6134e..bf40fa3 100644
+--- a/crates/larp-gpu/src/descriptor/host.rs
++++ b/crates/larp-gpu/src/descriptor/host.rs
+@@ -1779,7 +1779,8 @@ impl HostHeap {
+     pub(crate) fn make_held(&self, index: u32, view: &View) -> Result<Option<ID3D12Resource>, UploadUnavailable> {
+         if !peer_heap_matches(self.sampler, view) {
+             peer_wrong_heap(self.sampler);
+-            self.make_null(index);
++            self.make_null(index, None, false);
++            self.set_shift(index, 0);
+             return Ok(None);
+         }
+         #[cfg(feature = "diagnostics")]
+@@ -1812,7 +1813,8 @@ impl HostHeap {
+     pub(crate) fn make_null_for(&self, index: u32, view: &View) {
+         if !peer_heap_matches(self.sampler, view) {
+             peer_wrong_heap(self.sampler);
+-            self.make_null(index);
++            self.make_null(index, None, false);
++            self.set_shift(index, 0);
+             return;
+         }
+         if self.sampler {
+@@ -2120,7 +2122,7 @@ impl HostHeap {
+             peer_wrong_heap(self.sampler);
+             self.clear_stale(&mut made, index);
+             crate::texevents::not_shown(handle);
+-            return None;
++            return Mirrored::Resolved(None);
+         }
+         // A slot the title freed while it showed a texture of
+         // `crate::texevents`' registry keeps showing it until the title's
+diff --git a/crates/larp-gpu/src/dlss.rs b/crates/larp-gpu/src/dlss.rs
+index 40d4d25..0306803 100644
+--- a/crates/larp-gpu/src/dlss.rs
++++ b/crates/larp-gpu/src/dlss.rs
+@@ -1908,6 +1908,7 @@ pub extern "system" fn dispatch(context: *mut *mut c_void, desc: *const u8) -> u
+                 );
+             }
+         }
++        if code != FFX_OK { crate::dlssfg::missed_upscale(ran.then_some(title_list)); }
+         return code;
+     }
+     let Some(ngx) = NGX.get() else { return FFX_ERROR };
+diff --git a/crates/larp-gpu/src/dlssfg.rs b/crates/larp-gpu/src/dlssfg.rs
+index 364513c..8a15451 100644
+--- a/crates/larp-gpu/src/dlssfg.rs
++++ b/crates/larp-gpu/src/dlssfg.rs
+@@ -633,7 +633,7 @@ struct InputSignature {
+ static LAST_INPUT: Mutex<Option<InputSignature>> = Mutex::new(None);
+ 
+ fn take_current_inputs() -> Option<Inputs> {
+-    let current = held(&SUBMITTED).take();
++    let current = take_submitted();
+     let mut last = held(&LAST_INPUT);
+     let Some(mut i) = current.filter(|i| i.epoch == crate::dlss::temporal_epoch()) else {
+         *last = None;
+@@ -791,7 +791,7 @@ pub(crate) fn dispatched(list: &HostList, title_list: This, d: &Dispatched) {
+         || !d.jitter.iter().all(|v| v.is_finite())
+         || !d.vectors_scale.iter().all(|v| v.is_finite() && *v != 0.0)
+     {
+-        pending_input(title_list, None);
++        missed_upscale(Some(title_list));
+         crate::xefg::capture_stage(3);
+         return;
+     }
+@@ -841,6 +841,7 @@ pub(crate) fn dispatched(list: &HostList, title_list: This, d: &Dispatched) {
+         let view = inputs.camera.as_ref().filter(|_| !inputs.reset).and_then(|c| View::of(c, &inputs));
+         (view, inputs.consumed)
+     });
++    crate::xefg::capture_stage(5);
+     let cut = pending_input(title_list, Some(inputs));
+     if let Some((view, consumed)) = warp {
+         crate::framewarp::publish_view(view.filter(|_| !cut), consumed);
+@@ -914,6 +915,8 @@ pub(crate) fn submitted(lists: &[This]) {
+     }
+     let mut pending = held(&PENDING);
+     submit_pending(&mut pending, lists, |mut inputs| {
++        if inputs.as_ref().is_some_and(|i| i.epoch != crate::dlss::temporal_epoch()) { return; }
++        if inputs.is_some() { crate::xefg::capture_stage(6); }
+         let mut submitted = held(&SUBMITTED);
+         // A dispatch no present took: its reset still counts.
+         carry_reset(submitted.as_mut(), &mut inputs, |i| &mut i.reset);
+diff --git a/crates/larp-gpu/src/draw.rs b/crates/larp-gpu/src/draw.rs
+index a4e0f98..3c1b6e6 100644
+--- a/crates/larp-gpu/src/draw.rs
++++ b/crates/larp-gpu/src/draw.rs
+@@ -10304,6 +10304,10 @@ impl State {
+             return false;
+         }
+         let (arguments, len, count) = (records.address, records.bytes, records.counter);
++        if kind == MESH && p.mesh_emu.is_none() && len != u64::from(stride) * u64::from(max) {
++            setup_failed("native mesh requires full argument records");
++            return false;
++        }
+         if kind == INDEXED && !valid_index_view(self.index) {
+             setup_failed("invalid index buffer view");
+             return false;
+@@ -10358,7 +10362,7 @@ impl State {
+         };
+         let hash = based.and(p.stages.first()).map(|stage| stage.shader.hash.as_str());
+         let exempt = hash.and_then(crate::indirect::bounded)
+-            .filter(|_| !water.is_some_and(|r| r.needs_split));
++            .filter(|_| !water.as_ref().is_some_and(|r| r.needs_split));
+         let parts = based
+             .filter(|_| exempt.is_none() && has_host_signature(DISPATCH, crate::indirect::PART_BYTES as u32));
+         let (clamped, at, exec_kind, exec_stride) = {
+diff --git a/crates/larp-gpu/src/fsr.rs b/crates/larp-gpu/src/fsr.rs
+index 090f3d1..dd67f62 100644
+--- a/crates/larp-gpu/src/fsr.rs
++++ b/crates/larp-gpu/src/fsr.rs
+@@ -381,7 +381,7 @@ pub(crate) fn dispatch(ctx: &Context, ctx_flags: u32, desc: *const u8, title_lis
+         ran = true;
+         // A refused context can still receive dispatches. Resolve the list
+         // first so its miss is attached to the correct deferred recording.
+-        let (Some(api), Some(runtime)) = (ffx::api(), ctx.runtime.as_ref()) else {
++        let (Some(api), Some(runtime)) = (ffx::api_for(ctx.library), ctx.runtime.as_ref()) else {
+             if let Some(runtime) = &ctx.runtime {
+                 runtime.missed();
+             }
+@@ -389,6 +389,12 @@ pub(crate) fn dispatch(ctx: &Context, ctx_flags: u32, desc: *const u8, title_lis
+             crate::dlssfg::missed_upscale(Some(title_list));
+             return;
+         };
++        if !valid_dispatch(title.render, title.upscale, runtime.max_render, runtime.max_upscale, title.jitter, title.vectors_scale) {
++            runtime.missed();
++            crate::dlssfg::missed_upscale(Some(title_list));
++            SKIPPED.fetch_add(1, Relaxed);
++            return;
++        }
+         let named = title.resources.map(|r| r.resource as This);
+         // Each resource stated as the title states it, where that holds
+         // the runtime's use; else moved for the dispatch (module comment).
+diff --git a/crates/larp-gpu/src/indirect.rs b/crates/larp-gpu/src/indirect.rs
+index af67ceb..5c7af90 100644
+--- a/crates/larp-gpu/src/indirect.rs
++++ b/crates/larp-gpu/src/indirect.rs
+@@ -553,6 +553,29 @@ pub(crate) fn records(
+     })
+ }
+ 
++pub(crate) fn mesh_x_records(spec: (u32, u32, u32), arguments: Buffer, count: Option<Buffer>) -> Option<Records> {
++    let (kind, stride, max) = spec;
++    if kind != 10 || stride < 4 || !stride.is_multiple_of(4) || !aligned_offsets(arguments.offset, count.map(|b| b.offset)) {
++        return None;
++    }
++    let bytes = if max == 0 { 0 } else { u64::from(stride) * u64::from(max - 1) + 4 };
++    Some(Records {
++        buffer_start: arguments.base,
++        address: arguments.address(bytes)?,
++        bytes,
++        counter: match count { Some(b) => Some(b.address(4)?), None => None },
++    })
++}
++
++#[test]
++fn nomesh_records_validate_every_x_without_requiring_unused_tail() {
++    let args = Buffer { base: 0x1000, width: 16, offset: 0 };
++    assert_eq!(mesh_x_records((10, 12, 2), args, None).unwrap().bytes, 16);
++    assert!(mesh_x_records((10, 12, 3), args, None).is_none());
++    assert!(records((10, 12, 2), args, None).is_none());
++    assert!(mesh_x_records((10, 6, 2), args, None).is_none());
++}
++
+ /// Shared by the clamp and the host's spending diagnostics (rinsrevenge,
+ /// #904). Keep the work limit independent of the number of split records.
+ pub(crate) const BUDGET: u32 = 1 << 27;
+diff --git a/crates/larp-gpu/src/list.rs b/crates/larp-gpu/src/list.rs
+index ca965f5..56d2ceb 100644
+--- a/crates/larp-gpu/src/list.rs
++++ b/crates/larp-gpu/src/list.rs
+@@ -2644,7 +2644,13 @@ extern "system" fn execute_indirect(
+         let spec = (kind, stride, max);
+         let records = source
+             .filter(|_| count.is_null() || counter.is_some())
+-            .and_then(|src| crate::indirect::records(spec, src, counter));
++             .and_then(|src| {
++                if kind == 10 && larp_shader::emit::mesh_emulation() {
++                    crate::indirect::mesh_x_records(spec, src, counter)
++                } else {
++                    crate::indirect::records(spec, src, counter)
++                }
++            });
+         // A valid zero-count command reads no argument records and cannot
+         // affect a query. In particular, offset == width needs no shadow.
+         if max == 0 && records.is_some() {
+diff --git a/crates/larp-gpu/src/pipeline.rs b/crates/larp-gpu/src/pipeline.rs
+index 0faba30..123708f 100644
+--- a/crates/larp-gpu/src/pipeline.rs
++++ b/crates/larp-gpu/src/pipeline.rs
+@@ -1641,6 +1641,7 @@ pub(crate) fn live_quads_report() {
+ #[cfg(test)]
+ mod shed_tests {
+     use super::*;
++    static DXIL_FIXTURES: Mutex<()> = Mutex::new(());
+     // Ported from DarlingLucia 03ad2d8 (LARP_SHED_DXIL).
+     fn host_shader(dxil: Vec<u8>) -> larp_shader::emit::HostShader {
+         larp_shader::emit::HostShader { stage: larp_shader::HwStage::Ps, dxil, user_data: Vec::new(), samplers: Vec::new(), static_samplers: Vec::new(), root_cbvs: Vec::new(), root_srvs: Vec::new(), root_uavs: Vec::new(), root_indexed_views: Vec::new(), half_views: Vec::new(), half_accesses: 0, lds_meetings: [0; 2], constant_reads: Vec::new(), slot_views: Vec::new(), mesh_emu: None }
+@@ -1674,6 +1675,7 @@ mod shed_tests {
+     }
+     #[test]
+     fn store_dxil_moves_host_dxil_into_sheddable_slot() {
++        let _fixture = DXIL_FIXTURES.lock().unwrap_or_else(|e| e.into_inner());
+         let mut t = Translated { host: host_shader(vec![1, 2, 3, 4]), used: Vec::new(), stores: false, stores_by_address: false, stores_images: false, threads: None, replaced: false, dxil: Mutex::new(None), plan: OnceLock::new() };
+         let before = kept();
+         t.store_dxil();
+@@ -1686,6 +1688,7 @@ mod shed_tests {
+     }
+     #[test]
+     fn shed_and_reload_round_trip_normal_and_quad_masked() {
++        let _fixture = DXIL_FIXTURES.lock().unwrap_or_else(|e| e.into_inner());
+         let s = shader("pixel", b"fake-container-normal", Some(translated(vec![1, 2, 3, 4], false)), None);
+         let reload = |_: &[u8], quad: bool| {
+             assert!(!quad);
+@@ -1717,7 +1720,7 @@ mod shed_tests {
+     #[test]
+     fn shed_dxil_opt_out_replaced_and_unpersisted_are_not_shed() {
+         let probe = |_: &[u8], _: bool| Some(vec![1u8, 2]);
+-        let reload = |_: &[u8], _: bool| Some(Arc::from(&[1u8, 2][..]));
++        let _fixture = DXIL_FIXTURES.lock().unwrap_or_else(|e| e.into_inner());
+         let s = shader("pixel", b"fake-container-optout", Some(translated(vec![1, 2], false)), None);
+         assert_eq!(s.shed_dxil_if_safe_with(false, false, &probe), None);
+         assert!(s.translated().unwrap().dxil.lock().unwrap().is_some());
+diff --git a/crates/larp-gpu/src/pipeline/make.rs b/crates/larp-gpu/src/pipeline/make.rs
+index 01bab49..4805e28 100644
+--- a/crates/larp-gpu/src/pipeline/make.rs
++++ b/crates/larp-gpu/src/pipeline/make.rs
+@@ -1533,7 +1533,7 @@ fn quad_key(key: &str) -> String {
+ static SHARED: Mutex<Option<HashMap<String, Arc<Pending>>>> = Mutex::new(None);
+ 
+ pub(super) fn cache_trim_allowed() -> bool {
+-    !HOLD.load(Ordering::Relaxed) && !AT_PHASES.load(Ordering::Relaxed) && LISTED_QUEUED.load(Ordering::Relaxed)
++    !HOLD.load(Ordering::Relaxed) && !AT_PHASES.load(Ordering::Relaxed) && !LISTING.load(Ordering::Acquire)
+         && !preload_asked(std::env::var("LARP_PRELOAD").ok().as_deref())
+ }
+ 
+@@ -3279,7 +3279,7 @@ fn sync_driver_compiler_priority(bulk: bool) {
+ }
+ 
+ pub(super) const MAX_WORKERS: usize = 32;
+-static STEADY: AtomicUsize = AtomicUsize::new(1);
++static WORKER_PLAN: OnceLock<WorkerPlan> = OnceLock::new();
+ 
+ fn preload_asked(value: Option<&str>) -> bool {
+     value.is_some_and(|v| matches!(v.trim().to_ascii_lowercase().as_str(), "1" | "on" | "true" | "yes"))
+@@ -3325,9 +3325,9 @@ fn workers() -> bool {
+                             WORKERS.fetch_sub(1, Ordering::Relaxed);
+                             return;
+                         };
+-                        worker_makes(&p, asked, |p| {
+-                            let _job = compiler_guard::Job::begin(i, p);
+-                            p.make(prebind_on_worker);
++                        worker_makes(&p, asked, |pending| {
++                            let _job = compiler_guard::Job::begin(i, &p);
++                            pending.make(prebind_on_worker);
+                         });
+                     }
+                 });
+@@ -3348,7 +3348,7 @@ fn workers() -> bool {
+ }
+ 
+ pub(super) fn spawn_worker(i: usize) -> bool {
+-    let steady = STEADY.load(Ordering::Relaxed);
++    let Some(&plan) = WORKER_PLAN.get() else { return false; };
+     let prebind_on_worker = prebind::enabled();
+     WORKERS.fetch_add(1, Ordering::Relaxed);
+     let spawned = super::worker_builder().name(format!("larp-pipelines-{i}")).spawn(move || {
+@@ -3357,7 +3357,7 @@ pub(super) fn spawn_worker(i: usize) -> bool {
+         let mut current_bulk = None;
+         sync_worker_priority(bulk_building(), &mut current_bulk);
+         loop {
+-            if leaves(i, steady, startup_active()) {
++            if leaves(i, plan.steady, startup_active()) {
+                 QUEUE.lock().unwrap_or_else(|e| e.into_inner()).done(i);
+                 WORKERS.fetch_sub(1, Ordering::Relaxed);
+                 return;
+@@ -3366,7 +3366,7 @@ pub(super) fn spawn_worker(i: usize) -> bool {
+             sync_worker_priority(bulk, &mut current_bulk);
+             if !bulk { sync_driver_compiler_priority(false); }
+             let asked = Instant::now();
+-            let Some(p) = next(i, steady) else {
++            let Some(p) = next(i, &plan) else {
+                 WORKERS.fetch_sub(1, Ordering::Relaxed);
+                 return;
+             };
+@@ -3840,6 +3840,7 @@ mod tests {
+         Arc::new(Shader {
+             stage,
+             hash: hash.to_owned(),
++            ambient_role: OnceLock::new(),
+             cull: false,
+             container: Vec::new(),
+             builder_spilled: OnceLock::new(),
+diff --git a/crates/larp-gpu/src/shader_cache.rs b/crates/larp-gpu/src/shader_cache.rs
+index 394b70a..9c26136 100644
+--- a/crates/larp-gpu/src/shader_cache.rs
++++ b/crates/larp-gpu/src/shader_cache.rs
+@@ -367,7 +367,7 @@ fn variant_id(quad: bool) -> &'static str {
+     }
+ }
+ 
+-fn translation_key(container: &[u8], quad: bool, strips: Strips) -> CacheKey {
++fn variant_key(container: &[u8], quad: bool, strips: Strips) -> CacheKey {
+     cache_key(
+         variant_id(quad),
+         build(),
+@@ -381,7 +381,7 @@ fn translation_key(container: &[u8], quad: bool, strips: Strips) -> CacheKey {
+ /// Probe persistence before shedding DXIL. A miss must never translate,
+ /// repair an entry or contribute to gameplay hit/miss counts.
+ pub(crate) fn cached_dxil(container: &[u8], quad: bool) -> Option<Vec<u8>> {
+-    CACHE.cached_dxil(|| translation_key(container, quad, postfx_strips(container)))
++    CACHE.cached_dxil(|| variant_key(container, quad, postfx_strips(container)))
+ }
+ 
+ fn mesh_vertex_scope(rules: &[u8; 32], emu: &MeshEmu, ps: Option<&[u8]>) -> [u8; 32] {
+@@ -403,21 +403,21 @@ fn mesh_vertex_scope(rules: &[u8; 32], emu: &MeshEmu, ps: Option<&[u8]>) -> [u8;
+ 
+ pub(crate) fn mesh_output_pruned_shader(container: &[u8], emu: &MeshEmu, ps: Option<&[u8]>) -> Result<HostShader, String> {
+     let translate = |c: &[u8]| larp_shader::emit::translate_mesh_output_pruned(c, emu, ps).map_err(|e| e.to_string());
+-    if CACHE.get().is_none() { return translate(container); }
++    if CACHE.disk.get().is_none() { return translate(container); }
+     let scope = mesh_vertex_scope(&larp_shader::emit::rules_for(container), emu, ps);
+     translation_scoped(container, "mesh-output-pruned.dxil", &scope, translate)
+ }
+ 
+ pub(crate) fn mesh_fused_index_shader(container: &[u8], emu: &MeshEmu) -> Result<HostShader, String> {
+     let translate = |c: &[u8]| larp_shader::emit::translate_mesh_fused_index(c, emu).map_err(|e| e.to_string());
+-    if CACHE.get().is_none() { return translate(container); }
++    if CACHE.disk.get().is_none() { return translate(container); }
+     let scope = mesh_vertex_scope(&larp_shader::emit::rules_for(container), emu, None);
+     translation_scoped(container, "mesh-fused-index.dxil", &scope, translate)
+ }
+ 
+ pub(crate) fn mesh_depth_packed_shader(container: &[u8], emu: &MeshEmu) -> Result<HostShader, String> {
+     let translate = |c: &[u8]| larp_shader::emit::translate_mesh_depth_packed(c, emu).map_err(|e| e.to_string());
+-    if CACHE.get().is_none() { return translate(container); }
++    if CACHE.disk.get().is_none() { return translate(container); }
+     let scope = mesh_vertex_scope(&larp_shader::emit::rules_for(container), emu, None);
+     translation_scoped(container, "mesh-depth-packed.dxil", &scope, translate)
+ }
+@@ -430,7 +430,7 @@ pub(crate) fn mesh_vertex_shader(container: &[u8], emu: &MeshEmu, ps: Option<&[u
+             larp_shader::emit::translate_mesh_vertex(c, emu, ps)
+         }).map_err(|e| e.to_string())
+     };
+-    if CACHE.get().is_none() { return translate(container); }
++    if CACHE.disk.get().is_none() { return translate(container); }
+     let id = if indexed { "mesh-vertex-indexed.dxil" } else { "mesh-vertex-corner.dxil" };
+     let scope = mesh_vertex_scope(&larp_shader::emit::rules_for(container), emu, ps);
+     translation_scoped(container, id, &scope, translate)
+@@ -445,7 +445,7 @@ pub(crate) fn mesh_indices_shader(container: &[u8], indexed: bool) -> Result<Hos
+         }).map_err(|e| e.to_string())
+     };
+     let id = if indexed { "mesh-indices-indexed.dxil" } else { "mesh-indices-corner.dxil" };
+-    translation(container, id, translate)
++    translation_scoped(container, id, &larp_shader::emit::rules_for(container), translate)
+ }
+ 
+ fn translation(
+@@ -471,7 +471,7 @@ fn translation_scoped(
+     let out = CACHE.cached(container, || cache_key(id, build(), larp_shader::emit::host_uses_wave32(),
+         larp_shader::emit::differs_by_diagnostics(container), &postfx_key(*scope, strips), container), translate);
+     if strips.any() {
+-        stripped(container, variant_id(quad), strips, &out);
++        stripped(container, id, strips, &out);
+     }
+     out
+ }
+diff --git a/crates/larp-hle/src/settings/menu.rs b/crates/larp-hle/src/settings/menu.rs
+index 49eb32b..e068382 100644
+--- a/crates/larp-hle/src/settings/menu.rs
++++ b/crates/larp-hle/src/settings/menu.rs
+@@ -256,14 +256,6 @@ fn poll(s: &mut State, held: u32, anything: bool, raw_vks: &[u8]) -> bool {
+         return true;
+     }
+ 
+-    if s.menu.open && (s.menu.rebind.is_some() || s.menu.rebind_swallow)
+-        && held & TOGGLE != 0 && s.menu.held & TOGGLE == 0
+-    {
+-        close(s);
+-        s.menu.held = held;
+-        return true;
+-    }
+-
+     // While listening for a rebind, capture the next keyboard key or Mouse1..Mouse5 click.
+     if s.menu.open
+         && let Some(rb) = &mut s.menu.rebind
+@@ -328,7 +320,7 @@ fn poll(s: &mut State, held: u32, anything: bool, raw_vks: &[u8]) -> bool {
+     if !s.menu.open {
+         if let Some(hold) = &mut s.menu.swallow {
+             hold.sources &= held;
+-            if hold.sources != 0 || (anything && Instant::now() < hold.deadline) {
++            if (hold.sources != 0 || anything) && Instant::now() < hold.deadline {
+                 return true;
+             }
+             if anything {
