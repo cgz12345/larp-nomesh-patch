@@ -79,120 +79,73 @@ jobs:
         env:
           LARP_D3D12_DEBUG: 1
         run: |
-          cargo test --locked -p larp-gpu --lib nomesh_records_validate_every_x_without_requiring_unused_tail
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          cargo test --locked -p larp-gpu --lib shader_cache::tests
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          cargo test --locked -p larp-gpu --lib pipeline::shed_tests
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          cargo test --locked -p larp-gpu --lib fsr::history::tests
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          cargo test --locked -p larp-gpu --lib fsr::history_tests
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          cargo test --locked -p larp-gpu --lib fsrfg::tests
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          cargo test --locked -p larp-gpu --lib missed_upscale_invalidates_only_the_matching_submission
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          cargo test --locked -p larp-gpu --lib zero_buffer_failure_retries_next_frame
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          cargo test --locked -p larp-gpu --lib recorded_piece_rejects_reuse_and_padding
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          cargo test --locked -p larp-gpu --lib texheap::tests
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          cargo test --locked -p larp-gpu --lib overlap_tests
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          cargo test --locked -p larp-gpu --lib cardmem::tests
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          cargo test --locked -p larp-gpu --lib poolheap::reset_tests
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          cargo test --locked -p larp-gpu --lib nomesh_profile_readback_preserves_existing_bits
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          cargo test --locked -p larp-gpu --lib glass_prepass_defaults_to_known_rdna3_devices_only
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          cargo test --locked -p larp-gpu --lib ownedslab::tests
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          cargo test --locked -p larp-gpu --lib copyheaps::tests
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          cargo test --locked -p larp-gpu --lib staging::tests
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          cargo test --locked -p larp-gpu --lib all_shadow_slab_routes_use_the_same_override_policy
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          cargo test --locked -p larp-gpu --lib sync_none_is_kept
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          cargo test --locked -p larp-gpu --lib portable_layout_on_wine_and_radeon
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          cargo test --locked -p larp-gpu --lib peer_upload_pool_reuses_bounds_and_trims
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          cargo test --locked -p larp-gpu --lib peer_secondary
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          cargo test --locked -p larp-gpu --lib own_scale_tests
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          cargo test --locked -p larp-gpu --lib peer_r16_typeless_uses_depth_interpretation_only_for_depth
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          cargo test --locked -p larp-gpu --lib mip_bias::tests
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          cargo test --locked -p larp-gpu --lib shadow_slab_defaults_follow_adapter_capacity
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          cargo test --locked -p larp-gpu --lib one_and_two_gib
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          cargo test --locked -p larp-gpu --lib category_scaling
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          cargo test --locked -p larp-gpu --lib fence_backlog_distinguishes_pending_work_from_device_removal
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          cargo test --locked -p larp-gpu --lib sessionwatch::tests
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          cargo test --locked -p larp-gpu --lib mesh_batch_root_does_not_hide_upload_failure
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          cargo test --locked -p larp-gpu --lib ray_query_policy_respects_explicit_no_fallback
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          cargo test --locked -p larp-gpu --lib automatic_shader_modes_respect_hardware_and_explicit_forcing
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          cargo test --locked -p larp-gpu --lib descriptor::host::upstream_dynamic_tests
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          cargo test --locked -p larp-gpu --lib auto_category_target
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          cargo test --locked -p larp-gpu --lib wake_targets_match_worker_eligibility
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          cargo test --locked -p larp-gpu --lib tile_copy_tests
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          cargo test --locked -p larp-gpu --lib output_views_match_native_ambient_shader_types
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          cargo test --locked -p larp-gpu --lib peer_descriptor_heap_classes_are_disjoint
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          cargo test --locked -p larp-gpu --lib peer_compute_preload_requires_opt_in_and_history
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          cargo test --locked -p larp-gpu --lib series_s_native_requires_checked_pools_a_pc_upscaler_and_an_exact_supported_output
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          cargo test --locked -p larp-gpu --lib gcn_fast_profile_preserves_low_memory_and_non_gcn_defaults
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          cargo test --locked -p larp-gpu --lib mesh_switch_matrix
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          cargo test --locked -p larp-gpu --lib fast_indirect_never_reduces_original_group_capacity
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          cargo test --locked -p larp-gpu --lib indirect_fast_cap_preserves_coverage
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          cargo test --locked -p larp-gpu --lib mesh_batch_before_tracks_high_slots_and_fresh_resources
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          cargo test --locked -p larp-gpu --lib mesh_group_cap_never_exceeds_allocation
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          cargo test --locked -p larp-gpu --lib indirect_chunks_preserve_group_ids
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          cargo test --locked -p larp-hle --lib xgamesave
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          cargo test --locked -p larp-hle --lib settings::menu::tests
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          cargo test --locked -p larp-hle --lib modules::dsp
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          cargo test --locked -p larp-gpu --lib compiled_pipeline_recency_advances_and_does_not_regress
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          cargo test --locked -p larp-gpu --lib ambient::tests -- --nocapture
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          cargo test --locked -p larp --bin vodka explicit_async_keeps_title_context_count_with_no_worker_override
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          cargo test --locked -p larp-gpu --lib sparse::tests -- --nocapture
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          cargo test --locked -p larp-gpu --lib v100_mesh_emu_full_e2e_test -- --nocapture
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          function Invoke-Regression([string[]]$CargoArgs) {
+            $script:regressionMatched = $false
+            & cargo @CargoArgs 2>&1 | ForEach-Object {
+              Write-Host "$_"
+              if ("$_" -match '^\s*running [1-9][0-9]* tests?\s*$') { $script:regressionMatched = $true }
+            }
+            $code = $LASTEXITCODE
+            if ($code -ne 0) { exit $code }
+            if (-not $script:regressionMatched) { throw "No regression tests matched: cargo $CargoArgs" }
+          }
+          Invoke-Regression @('test', '--locked', '-p', 'larp-gpu', '--lib', 'nomesh_records_validate_every_x_without_requiring_unused_tail')
+          Invoke-Regression @('test', '--locked', '-p', 'larp-gpu', '--lib', 'shader_cache::tests')
+          Invoke-Regression @('test', '--locked', '-p', 'larp-gpu', '--lib', 'pipeline::shed_tests')
+          Invoke-Regression @('test', '--locked', '-p', 'larp-gpu', '--lib', 'fsr::history::tests')
+          Invoke-Regression @('test', '--locked', '-p', 'larp-gpu', '--lib', 'fsr::history_tests')
+          Invoke-Regression @('test', '--locked', '-p', 'larp-gpu', '--lib', 'fsrfg::tests')
+          Invoke-Regression @('test', '--locked', '-p', 'larp-gpu', '--lib', 'missed_upscale_invalidates_only_the_matching_submission')
+          Invoke-Regression @('test', '--locked', '-p', 'larp-gpu', '--lib', 'zero_buffer_failure_retries_next_frame')
+          Invoke-Regression @('test', '--locked', '-p', 'larp-gpu', '--lib', 'recorded_piece_rejects_reuse_and_padding')
+          Invoke-Regression @('test', '--locked', '-p', 'larp-gpu', '--lib', 'texheap::tests')
+          Invoke-Regression @('test', '--locked', '-p', 'larp-gpu', '--lib', 'overlap_tests')
+          Invoke-Regression @('test', '--locked', '-p', 'larp-gpu', '--lib', 'cardmem::tests')
+          Invoke-Regression @('test', '--locked', '-p', 'larp-gpu', '--lib', 'poolheap::reset_tests')
+          Invoke-Regression @('test', '--locked', '-p', 'larp-gpu', '--lib', 'nomesh_profile_readback_preserves_existing_bits')
+          Invoke-Regression @('test', '--locked', '-p', 'larp-gpu', '--lib', 'glass_prepass')
+          Invoke-Regression @('test', '--locked', '-p', 'larp-gpu', '--lib', 'ownedslab::tests')
+          Invoke-Regression @('test', '--locked', '-p', 'larp-gpu', '--lib', 'copyheaps::tests')
+          Invoke-Regression @('test', '--locked', '-p', 'larp-gpu', '--lib', 'staging::tests')
+          Invoke-Regression @('test', '--locked', '-p', 'larp-gpu', '--lib', 'all_shadow_slab_routes_use_the_same_override_policy')
+          Invoke-Regression @('test', '--locked', '-p', 'larp-gpu', '--lib', 'sync_none_is_kept')
+          Invoke-Regression @('test', '--locked', '-p', 'larp-gpu', '--lib', 'portable_layout_on_wine_and_radeon')
+          Invoke-Regression @('test', '--locked', '-p', 'larp-gpu', '--lib', 'peer_upload_pool_reuses_bounds_and_trims')
+          Invoke-Regression @('test', '--locked', '-p', 'larp-gpu', '--lib', 'peer_secondary')
+          Invoke-Regression @('test', '--locked', '-p', 'larp-gpu', '--lib', 'own_scale_tests')
+          Invoke-Regression @('test', '--locked', '-p', 'larp-gpu', '--lib', 'peer_r16_typeless_uses_depth_interpretation_only_for_depth')
+          Invoke-Regression @('test', '--locked', '-p', 'larp-gpu', '--lib', 'mip_bias::tests')
+          Invoke-Regression @('test', '--locked', '-p', 'larp-gpu', '--lib', 'shadow_slab_defaults_follow_adapter_capacity')
+          Invoke-Regression @('test', '--locked', '-p', 'larp-gpu', '--lib', 'one_and_two_gib')
+          Invoke-Regression @('test', '--locked', '-p', 'larp-gpu', '--lib', 'category_scaling')
+          Invoke-Regression @('test', '--locked', '-p', 'larp-gpu', '--lib', 'fence_backlog_distinguishes_pending_work_from_device_removal')
+          Invoke-Regression @('test', '--locked', '-p', 'larp-gpu', '--lib', 'sessionwatch::tests')
+          Invoke-Regression @('test', '--locked', '-p', 'larp-gpu', '--lib', 'mesh_batch_root_does_not_hide_upload_failure')
+          Invoke-Regression @('test', '--locked', '-p', 'larp-gpu', '--lib', 'ray_query_policy_respects_explicit_no_fallback')
+          Invoke-Regression @('test', '--locked', '-p', 'larp-gpu', '--lib', 'automatic_shader_modes_respect_hardware_and_explicit_forcing')
+          Invoke-Regression @('test', '--locked', '-p', 'larp-gpu', '--lib', 'descriptor::host::upstream_dynamic_tests')
+          Invoke-Regression @('test', '--locked', '-p', 'larp-gpu', '--lib', 'auto_category_target')
+          Invoke-Regression @('test', '--locked', '-p', 'larp-gpu', '--lib', 'wake_targets_match_worker_eligibility')
+          Invoke-Regression @('test', '--locked', '-p', 'larp-gpu', '--lib', 'tile_copy_tests')
+          Invoke-Regression @('test', '--locked', '-p', 'larp-gpu', '--lib', 'output_views_match_native_ambient_shader_types')
+          Invoke-Regression @('test', '--locked', '-p', 'larp-gpu', '--lib', 'peer_descriptor_heap_classes_are_disjoint')
+          Invoke-Regression @('test', '--locked', '-p', 'larp-gpu', '--lib', 'peer_compute_preload_requires_opt_in_and_history')
+          Invoke-Regression @('test', '--locked', '-p', 'larp-gpu', '--lib', 'series_s_native_requires_checked_pools_a_pc_upscaler_and_an_exact_supported_output')
+          Invoke-Regression @('test', '--locked', '-p', 'larp-gpu', '--lib', 'gcn_fast_profile_preserves_low_memory_and_non_gcn_defaults')
+          Invoke-Regression @('test', '--locked', '-p', 'larp-gpu', '--lib', 'mesh_switch_matrix')
+          Invoke-Regression @('test', '--locked', '-p', 'larp-gpu', '--lib', 'fast_indirect_never_reduces_original_group_capacity')
+          Invoke-Regression @('test', '--locked', '-p', 'larp-gpu', '--lib', 'indirect_fast_cap_preserves_coverage')
+          Invoke-Regression @('test', '--locked', '-p', 'larp-gpu', '--lib', 'mesh_batch_before_tracks_high_slots_and_fresh_resources')
+          Invoke-Regression @('test', '--locked', '-p', 'larp-gpu', '--lib', 'mesh_group_cap_never_exceeds_allocation')
+          Invoke-Regression @('test', '--locked', '-p', 'larp-gpu', '--lib', 'indirect_chunks_preserve_group_ids')
+          Invoke-Regression @('test', '--locked', '-p', 'larp-hle', '--lib', 'xgamesave')
+          Invoke-Regression @('test', '--locked', '-p', 'larp-hle', '--lib', 'settings::menu::tests')
+          Invoke-Regression @('test', '--locked', '-p', 'larp-hle', '--lib', 'modules::dsp')
+          Invoke-Regression @('test', '--locked', '-p', 'larp-gpu', '--lib', 'compiled_pipeline_recency_advances_and_does_not_regress')
+          Invoke-Regression @('test', '--locked', '-p', 'larp-gpu', '--lib', 'ambient::tests', '--', '--nocapture')
+          Invoke-Regression @('test', '--locked', '-p', 'larp', '--bin', 'vodka', 'explicit_async_keeps_title_context_count_with_no_worker_override')
+          Invoke-Regression @('test', '--locked', '-p', 'larp-gpu', '--lib', 'sparse::tests', '--', '--nocapture')
+          Invoke-Regression @('test', '--locked', '-p', 'larp-gpu', '--lib', 'v100_mesh_emu_full_e2e_test', '--', '--nocapture')
       - name: Diagnostics feature compile
         working-directory: vodka-integration
         run: cargo check --locked -p larp --features diagnostics --tests
