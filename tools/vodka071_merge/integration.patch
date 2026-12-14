@@ -356,6 +356,60 @@ index c100b32..3317ed1 100644
          assert_eq!(code, ffx::OK);
          let runtime = ctx.runtime.unwrap();
          println!("upscaler {:?}", version());
+diff --git a/crates/larp-gpu/src/fsrfg.rs b/crates/larp-gpu/src/fsrfg.rs
+index e2245cf..a83526c 100644
+--- a/crates/larp-gpu/src/fsrfg.rs
++++ b/crates/larp-gpu/src/fsrfg.rs
+@@ -342,6 +342,10 @@ impl Context {
+     /// A context for pictures of `size` and `format`, from inputs of
+     /// `render` at most, with creation `flags` ([`flags`]).
+     pub(crate) fn make(library: ffx::Library, size: [u32; 2], format: DXGI_FORMAT, render: [u32; 2], flags: u32) -> Result<Context, String> {
++        let surface = ffx::surface_format(format);
++        if let Some(why) = unfit_context(size, render, surface) {
++            return Err(why);
++        }
+         let api = ffx::api_for(library).ok_or("no FidelityFX runtime")?;
+         let mut backend = ffx::backend().ok_or("no host device")?;
+         let mut version =
+@@ -351,7 +355,7 @@ impl Context {
+             flags,
+             display: size,
+             max_render: render,
+-            format: ffx::surface_format(format),
++            format: surface,
+         };
+         let mut handle: ffx::Context = std::ptr::null_mut();
+         // SAFETY: a chain of descriptions that live until the call returns;
+@@ -385,6 +389,12 @@ impl Context {
+     /// Records the generation of the frame before `f`'s picture on `list`;
+     /// Err: the call that failed and its code.
+     pub(crate) fn generate(&self, list: &ID3D12GraphicsCommandList, f: &Frame) -> Result<(), String> {
++        if let Some(why) = unfit_frame(
++            self.size, self.max_render, f.size, f.render,
++            dims(f.depth), dims(f.vectors), dims(f.picture), dims(f.output),
++        ) {
++            return Err(why);
++        }
+         let api = ffx::api_for(self.library).ok_or("no FidelityFX runtime")?;
+         let frame = self.next.fetch_add(1, Relaxed);
+         let rect = [0, 0, f.size[0] as i32, f.size[1] as i32];
+@@ -484,6 +494,16 @@ mod tests {
+         assert!(unfit_context([2560, 1440], [1712, 960], 0).is_some());
+     }
+ 
++    #[test]
++    fn invalid_context_is_refused_before_opening_the_sdk() {
++        let result = super::Context::make(
++            crate::ffx::Library::Amd, [0, 720],
++            windows::Win32::Graphics::Dxgi::Common::DXGI_FORMAT_R8G8B8A8_UNORM,
++            [640, 360], 0,
++        );
++        assert!(result.err().is_some_and(|why| why.contains("a size of nothing")));
++    }
++
+     #[test]
+     fn a_frame_is_given_only_as_the_context_was_made() {
+         let (size, render) = ([2560, 1440], [1712, 960]);
 diff --git a/crates/larp-gpu/src/host.rs b/crates/larp-gpu/src/host.rs
 index 6d8b3c6..44ada5b 100644
 --- a/crates/larp-gpu/src/host.rs
@@ -1056,6 +1110,75 @@ index 116030d..5c6555b 100644
 -    holding_span(&map, address, end).is_some()
 +    holding(&map, address, end).is_some()
  }
+diff --git a/crates/larp-gpu/src/staging.rs b/crates/larp-gpu/src/staging.rs
+index d5457fd..1f03de6 100644
+--- a/crates/larp-gpu/src/staging.rs
++++ b/crates/larp-gpu/src/staging.rs
+@@ -110,18 +110,24 @@ impl<B> Staging<B> {
+         let mut idle = 0usize;
+         let mut released = Vec::new();
+         for (i, slot) in self.arenas.iter_mut().enumerate() {
+-            if Some(i) == self.current {
+-                continue;
+-            }
++            let current = Some(i) == self.current;
+             let Some(arena) = slot.as_mut() else {
+                 continue;
+             };
+-            if arena.usage.reusable(finished) {
+-                if pressure || arena.usage.expired(finished, now) || idle >= MAX_IDLE_ARENAS {
+-                    released.push(slot.take().unwrap().buffer);
+-                } else {
+-                    idle += 1;
++            let expired = arena.usage.expired(finished, now);
++            if !arena.usage.reusable(finished) {
++                continue;
++            }
++            if release_arena(expired, current, pressure)
++                || (!current && pressure)
++                || excess_idle(true, current, idle)
++            {
++                released.push(slot.take().unwrap().buffer);
++                if current {
++                    self.current = None;
+                 }
++            } else if !current {
++                idle += 1;
+             }
+         }
+         while self.arenas.last().is_some_and(Option::is_none) {
+@@ -391,6 +397,31 @@ mod tests {
+         assert!(usage.expired(12, 100 + IDLE_MS));
+     }
+ 
++    #[test]
++    fn pressure_trim_releases_current_only_after_all_work_and_idle_grace() {
++        let mut staging = Staging {
++            arenas: vec![Some(Arena {
++                buffer: 7,
++                data: std::ptr::null_mut(),
++                used: ARENA,
++                usage: Usage { waiting: 1, sent_in: 10, idle_since: None },
++            })],
++            current: Some(0),
++            name: "test upload",
++            made: |_, _| {},
++        };
++        assert!(staging.trim_with_pressure(10, 0, true).is_empty());
++        staging.arenas[0].as_mut().unwrap().usage.waiting = 0;
++        assert!(staging.trim_with_pressure(9, IDLE_MS, true).is_empty());
++        assert!(staging.trim_with_pressure(10, IDLE_MS, true).is_empty());
++        assert!(staging.trim_with_pressure(10, 2 * IDLE_MS - 1, true).is_empty());
++        assert!(staging.trim_with_pressure(10, 2 * IDLE_MS, false).is_empty());
++        assert_eq!(staging.current, Some(0));
++        assert_eq!(staging.trim_with_pressure(10, 2 * IDLE_MS, true), vec![7]);
++        assert_eq!(staging.current, None);
++        assert!(staging.arenas.is_empty());
++    }
++
+     #[test]
+     fn trim_evicts_excess_idle_arenas_and_pops_trailing_none() {
+         let make_arena = |id: usize, waiting: u32, sent_in: u64, idle_since: Option<u64>| {
 diff --git a/crates/larp-hle/src/modules/dsp.rs b/crates/larp-hle/src/modules/dsp.rs
 index c8c8757..69905b2 100644
 --- a/crates/larp-hle/src/modules/dsp.rs
