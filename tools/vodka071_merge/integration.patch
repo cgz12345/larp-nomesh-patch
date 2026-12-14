@@ -1,3 +1,16 @@
+diff --git a/crates/larp-gpu/src/cardmem.rs b/crates/larp-gpu/src/cardmem.rs
+index 035f993..592dc2e 100644
+--- a/crates/larp-gpu/src/cardmem.rs
++++ b/crates/larp-gpu/src/cardmem.rs
+@@ -1040,7 +1040,7 @@ mod tests {
+         assert_eq!(mixed, 2);
+         assert_eq!(run(&mut p, Sample { refused: mixed, ..PRESSED }, RAISE_FRAMES), [1]);
+         let covered = shortage(102, 0, 4 * GIB, Some(4 * GIB + (32 << 20)));
+-        let over = Sample { refused: covered, card_over: true, ..PRESSED };
++        let over = Sample { refused: covered, card_limit: CARD_OVER_MOST, ..PRESSED };
+         assert_eq!(run(&mut p, over, RAISE_FRAMES * MOST_PRESSURE), [CARD_OVER_MOST]);
+     }
+ 
 diff --git a/crates/larp-gpu/src/descriptor/host.rs b/crates/larp-gpu/src/descriptor/host.rs
 index 2b6134e..bf40fa3 100644
 --- a/crates/larp-gpu/src/descriptor/host.rs
@@ -107,10 +120,20 @@ index a4e0f98..3c1b6e6 100644
              .filter(|_| exempt.is_none() && has_host_signature(DISPATCH, crate::indirect::PART_BYTES as u32));
          let (clamped, at, exec_kind, exec_stride) = {
 diff --git a/crates/larp-gpu/src/fsr.rs b/crates/larp-gpu/src/fsr.rs
-index 090f3d1..dd67f62 100644
+index 090f3d1..00aa474 100644
 --- a/crates/larp-gpu/src/fsr.rs
 +++ b/crates/larp-gpu/src/fsr.rs
-@@ -381,7 +381,7 @@ pub(crate) fn dispatch(ctx: &Context, ctx_flags: u32, desc: *const u8, title_lis
+@@ -175,7 +175,8 @@ impl Upscaler {
+ 
+ impl Runtime {
+     fn missed(&self) {
+-        self.context.lock().unwrap_or_else(|e| e.into_inner()).gap = true;
++        let mut context = self.context.lock().unwrap_or_else(|e| e.into_inner());
++        context.gap = true;
+         self.history.lock().unwrap_or_else(|e| e.into_inner()).invalidate();
+     }
+ }
+@@ -381,7 +382,7 @@ pub(crate) fn dispatch(ctx: &Context, ctx_flags: u32, desc: *const u8, title_lis
          ran = true;
          // A refused context can still receive dispatches. Resolve the list
          // first so its miss is attached to the correct deferred recording.
@@ -119,7 +142,7 @@ index 090f3d1..dd67f62 100644
              if let Some(runtime) = &ctx.runtime {
                  runtime.missed();
              }
-@@ -389,6 +389,12 @@ pub(crate) fn dispatch(ctx: &Context, ctx_flags: u32, desc: *const u8, title_lis
+@@ -389,6 +390,12 @@ pub(crate) fn dispatch(ctx: &Context, ctx_flags: u32, desc: *const u8, title_lis
              crate::dlssfg::missed_upscale(Some(title_list));
              return;
          };
@@ -132,6 +155,30 @@ index 090f3d1..dd67f62 100644
          let named = title.resources.map(|r| r.resource as This);
          // Each resource stated as the title states it, where that holds
          // the runtime's use; else moved for the dispatch (module comment).
+diff --git a/crates/larp-gpu/src/fsr/history_tests.rs b/crates/larp-gpu/src/fsr/history_tests.rs
+index c100b32..3317ed1 100644
+--- a/crates/larp-gpu/src/fsr/history_tests.rs
++++ b/crates/larp-gpu/src/fsr/history_tests.rs
+@@ -3,6 +3,10 @@ use super::*;
+ fn runtime() -> std::mem::ManuallyDrop<Runtime> {
+     // This stub owns no SDK context to destroy.
+     std::mem::ManuallyDrop::new(Runtime {
++        library: ffx::Library::Amd,
++        history: Mutex::new(History::default()),
++        max_render: [320, 192],
++        max_upscale: [320, 192],
+         context: Mutex::new(Upscaler {
+             handle: std::ptr::null_mut(),
+             gap: false,
+@@ -67,7 +71,7 @@ fn native_aa_recovers_from_a_missed_dispatch() {
+         message: None,
+     };
+     let run = |gap: bool, explicit: bool| {
+-        let (ctx, code) = create(std::ptr::from_ref(&desc).cast());
++        let (ctx, code) = create(ffx::Library::Amd, std::ptr::from_ref(&desc).cast());
+         assert_eq!(code, ffx::OK);
+         let runtime = ctx.runtime.unwrap();
+         println!("upscaler {:?}", version());
 diff --git a/crates/larp-gpu/src/indirect.rs b/crates/larp-gpu/src/indirect.rs
 index af67ceb..5c7af90 100644
 --- a/crates/larp-gpu/src/indirect.rs
@@ -223,7 +270,7 @@ index 0faba30..123708f 100644
          assert_eq!(s.shed_dxil_if_safe_with(false, false, &probe), None);
          assert!(s.translated().unwrap().dxil.lock().unwrap().is_some());
 diff --git a/crates/larp-gpu/src/pipeline/make.rs b/crates/larp-gpu/src/pipeline/make.rs
-index 01bab49..4805e28 100644
+index 01bab49..5874ae9 100644
 --- a/crates/larp-gpu/src/pipeline/make.rs
 +++ b/crates/larp-gpu/src/pipeline/make.rs
 @@ -1533,7 +1533,7 @@ fn quad_key(key: &str) -> String {
@@ -231,11 +278,27 @@ index 01bab49..4805e28 100644
  
  pub(super) fn cache_trim_allowed() -> bool {
 -    !HOLD.load(Ordering::Relaxed) && !AT_PHASES.load(Ordering::Relaxed) && LISTED_QUEUED.load(Ordering::Relaxed)
-+    !HOLD.load(Ordering::Relaxed) && !AT_PHASES.load(Ordering::Relaxed) && !LISTING.load(Ordering::Acquire)
++    STARTED.load(Ordering::Acquire) && !HOLD.load(Ordering::Relaxed) && !AT_PHASES.load(Ordering::Relaxed) && !LISTING.load(Ordering::Acquire)
          && !preload_asked(std::env::var("LARP_PRELOAD").ok().as_deref())
  }
  
-@@ -3279,7 +3279,7 @@ fn sync_driver_compiler_priority(bulk: bool) {
+@@ -1644,6 +1644,7 @@ pub(crate) fn created(p: Pending) -> Arc<Pending> {
+         } else {
+             listed(lazy);
+         }
++        STARTED.store(true, Ordering::Release);
+     });
+     CREATED[usize::from(p.computes())].fetch_add(1, Ordering::Relaxed);
+     let p = shared(p);
+@@ -1843,6 +1844,7 @@ fn listed(drawn_only: bool) {
+ /// The once-only reader can still be resolving its first job when the
+ /// live creation queue empties. Register before spawning. Dropping the
+ /// closure on spawn failure or unwinding the reader also clears the gate.
++static STARTED: AtomicBool = AtomicBool::new(false);
+ static LISTING: AtomicBool = AtomicBool::new(false);
+ 
+ struct Listing<'a>(&'a AtomicBool);
+@@ -3279,7 +3281,7 @@ fn sync_driver_compiler_priority(bulk: bool) {
  }
  
  pub(super) const MAX_WORKERS: usize = 32;
@@ -244,7 +307,7 @@ index 01bab49..4805e28 100644
  
  fn preload_asked(value: Option<&str>) -> bool {
      value.is_some_and(|v| matches!(v.trim().to_ascii_lowercase().as_str(), "1" | "on" | "true" | "yes"))
-@@ -3325,9 +3325,9 @@ fn workers() -> bool {
+@@ -3325,9 +3327,9 @@ fn workers() -> bool {
                              WORKERS.fetch_sub(1, Ordering::Relaxed);
                              return;
                          };
@@ -257,7 +320,7 @@ index 01bab49..4805e28 100644
                          });
                      }
                  });
-@@ -3348,7 +3348,7 @@ fn workers() -> bool {
+@@ -3348,7 +3350,7 @@ fn workers() -> bool {
  }
  
  pub(super) fn spawn_worker(i: usize) -> bool {
@@ -266,7 +329,7 @@ index 01bab49..4805e28 100644
      let prebind_on_worker = prebind::enabled();
      WORKERS.fetch_add(1, Ordering::Relaxed);
      let spawned = super::worker_builder().name(format!("larp-pipelines-{i}")).spawn(move || {
-@@ -3357,7 +3357,7 @@ pub(super) fn spawn_worker(i: usize) -> bool {
+@@ -3357,7 +3359,7 @@ pub(super) fn spawn_worker(i: usize) -> bool {
          let mut current_bulk = None;
          sync_worker_priority(bulk_building(), &mut current_bulk);
          loop {
@@ -275,7 +338,7 @@ index 01bab49..4805e28 100644
                  QUEUE.lock().unwrap_or_else(|e| e.into_inner()).done(i);
                  WORKERS.fetch_sub(1, Ordering::Relaxed);
                  return;
-@@ -3366,7 +3366,7 @@ pub(super) fn spawn_worker(i: usize) -> bool {
+@@ -3366,7 +3368,7 @@ pub(super) fn spawn_worker(i: usize) -> bool {
              sync_worker_priority(bulk, &mut current_bulk);
              if !bulk { sync_driver_compiler_priority(false); }
              let asked = Instant::now();
@@ -284,7 +347,7 @@ index 01bab49..4805e28 100644
                  WORKERS.fetch_sub(1, Ordering::Relaxed);
                  return;
              };
-@@ -3840,6 +3840,7 @@ mod tests {
+@@ -3840,6 +3842,7 @@ mod tests {
          Arc::new(Shader {
              stage,
              hash: hash.to_owned(),
@@ -293,7 +356,7 @@ index 01bab49..4805e28 100644
              container: Vec::new(),
              builder_spilled: OnceLock::new(),
 diff --git a/crates/larp-gpu/src/shader_cache.rs b/crates/larp-gpu/src/shader_cache.rs
-index 394b70a..9c26136 100644
+index 394b70a..e7c985c 100644
 --- a/crates/larp-gpu/src/shader_cache.rs
 +++ b/crates/larp-gpu/src/shader_cache.rs
 @@ -367,7 +367,7 @@ fn variant_id(quad: bool) -> &'static str {
@@ -366,11 +429,65 @@ index 394b70a..9c26136 100644
      }
      out
  }
+@@ -1085,6 +1085,7 @@ mod tests {
+             lds_meetings: [3, 1],
+             constant_reads: vec![(1, 2, 3, 4)],
+             slot_views: vec![(2, 1)],
++            mesh_emu: None,
+         }
+     }
+ 
+@@ -1230,6 +1231,29 @@ mod tests {
+         assert_eq!(cache.hits.load(Ordering::Relaxed), 0);
+     }
+ 
++    #[test]
++    fn mesh_metadata_roundtrips_and_is_bound_to_the_variant() {
++        let mut mesh = shader();
++        mesh.stage = HwStage::Ms;
++        mesh.mesh_emu = Some(MeshEmu {
++            threads: 32, max_vertices: 64, max_primitives: 64,
++            vertex_dwords: 4, prim_dwords: 1, reads_group_id: true,
++            vertex_outputs: vec![MeshOutput {
++                name: "POSITION".to_owned(), index: 0, kind: 0, comp: 0,
++                interp: 0, row: Some(0), col: 0, cols: 4, dword_offset: 0,
++            }],
++            prim_outputs: Vec::new(),
++        });
++        let key = Fixture::key();
++        let other = cache_key(variant_id(true), &[3; 32], true, false, &[7; 32], b"container");
++        let mut bytes = encode(&key, &mesh);
++        assert_eq!(decode(&key, &bytes), Some(mesh));
++        assert!(decode(&other, &bytes).is_none());
++        let end = bytes.len() - blake3::OUT_LEN - 8;
++        bytes[end] ^= 1;
++        assert!(decode(&key, &bytes).is_none());
++    }
++
+     #[test]
+     fn truncated_and_legacy_entries_are_rejected() {
+         let key = Fixture::key();
 diff --git a/crates/larp-hle/src/settings/menu.rs b/crates/larp-hle/src/settings/menu.rs
-index 49eb32b..e068382 100644
+index 49eb32b..0afb7cf 100644
 --- a/crates/larp-hle/src/settings/menu.rs
 +++ b/crates/larp-hle/src/settings/menu.rs
-@@ -256,14 +256,6 @@ fn poll(s: &mut State, held: u32, anything: bool, raw_vks: &[u8]) -> bool {
+@@ -47,6 +47,7 @@ const DIRECTIONS: u32 = UP | DOWN | LEFT | RIGHT;
+ const REPEAT_AFTER: Duration = Duration::from_millis(350);
+ const REPEAT_EVERY: Duration = Duration::from_millis(90);
+ /// Bound the wait for neutral input after closing (#1078, @oVolkra's #1118).
++const SWALLOW_GRACE: Duration = Duration::from_millis(350);
+ const SWALLOW_MAX: Duration = Duration::from_secs(2);
+ 
+ const COLUMNS: u16 = 76;
+@@ -136,6 +137,7 @@ struct CloseHold {
+     /// Only closing buttons held continuously since close can outlast the deadline.
+     sources: u32,
+     deadline: Instant,
++    hard_deadline: Instant,
+ }
+ 
+ #[derive(Default)]
+@@ -256,14 +258,6 @@ fn poll(s: &mut State, held: u32, anything: bool, raw_vks: &[u8]) -> bool {
          return true;
      }
  
@@ -385,12 +502,96 @@ index 49eb32b..e068382 100644
      // While listening for a rebind, capture the next keyboard key or Mouse1..Mouse5 click.
      if s.menu.open
          && let Some(rb) = &mut s.menu.rebind
-@@ -328,7 +320,7 @@ fn poll(s: &mut State, held: u32, anything: bool, raw_vks: &[u8]) -> bool {
+@@ -327,8 +321,7 @@ fn poll(s: &mut State, held: u32, anything: bool, raw_vks: &[u8]) -> bool {
+     }
      if !s.menu.open {
          if let Some(hold) = &mut s.menu.swallow {
-             hold.sources &= held;
+-            hold.sources &= held;
 -            if hold.sources != 0 || (anything && Instant::now() < hold.deadline) {
-+            if (hold.sources != 0 || anything) && Instant::now() < hold.deadline {
++            if release_pending(hold, held, anything, Instant::now()) {
                  return true;
              }
              if anything {
+@@ -364,12 +357,9 @@ fn poll(s: &mut State, held: u32, anything: bool, raw_vks: &[u8]) -> bool {
+     true
+ }
+ 
+-fn release_pending(deadline: &mut Option<Instant>, anything: bool, now: Instant) -> bool {
+-    if anything && deadline.is_some_and(|until| now < until) {
+-        return true;
+-    }
+-    *deadline = None;
+-    false
++fn release_pending(hold: &mut CloseHold, held: u32, anything: bool, now: Instant) -> bool {
++    hold.sources &= held;
++    now < hold.hard_deadline && (hold.sources != 0 || (anything && now < hold.deadline))
+ }
+ 
+ fn close(s: &mut State) {
+@@ -385,9 +375,11 @@ fn close_with(s: &mut State, sources: u32) {
+     s.menu.rebind = None;
+     s.menu.repeat = None;
+     s.menu.note = None;
++    let now = Instant::now();
+     s.menu.swallow = Some(CloseHold {
+         sources: s.menu.held & sources,
+-        deadline: Instant::now() + SWALLOW_MAX,
++        deadline: now + SWALLOW_GRACE,
++        hard_deadline: now + SWALLOW_MAX,
+     });
+     overlay::hide();
+ }
+@@ -1407,15 +1399,19 @@ mod tests {
+     #[test]
+     fn menu_release_cannot_lock_game_input_indefinitely() {
+         let now = Instant::now();
+-        let mut deadline = Some(now + Duration::from_millis(350));
+-        assert!(release_pending(&mut deadline, true, now));
+-        assert!(release_pending(&mut deadline, true, now + Duration::from_millis(349)));
+-        assert!(!release_pending(&mut deadline, true, now + Duration::from_millis(350)));
+-        assert!(!release_pending(&mut deadline, true, now + Duration::from_secs(1)));
+-        let mut early = Some(now + Duration::from_millis(350));
+-        assert!(!release_pending(&mut early, false, now));
+-        assert!(early.is_none());
+-        assert!(!release_pending(&mut early, true, now));
++        let mut drift = CloseHold { sources: 0, deadline: now + SWALLOW_GRACE, hard_deadline: now + SWALLOW_MAX };
++        assert!(release_pending(&mut drift, 0, true, now));
++        assert!(release_pending(&mut drift, 0, true, now + SWALLOW_GRACE - Duration::from_millis(1)));
++        assert!(!release_pending(&mut drift, 0, true, now + SWALLOW_GRACE));
++        let mut stuck = CloseHold { sources: BACK, deadline: now + SWALLOW_GRACE, hard_deadline: now + SWALLOW_MAX };
++        assert!(release_pending(&mut stuck, BACK, true, now + SWALLOW_GRACE));
++        assert!(!release_pending(&mut stuck, BACK, true, now + SWALLOW_MAX));
++        let mut s = open_menu();
++        s.menu.page = CONTROLS_PAGE;
++        assert!(poll_back(&mut s, BACK));
++        s.menu.swallow.as_mut().unwrap().hard_deadline = Instant::now();
++        assert!(!poll_back(&mut s, BACK));
++        assert!(s.menu.swallow.is_none());
+     }
+ 
+     #[test]
+diff --git a/crates/larp-shader/src/emit/mod.rs b/crates/larp-shader/src/emit/mod.rs
+index b1abb5e..87d06ba 100644
+--- a/crates/larp-shader/src/emit/mod.rs
++++ b/crates/larp-shader/src/emit/mod.rs
+@@ -2659,6 +2659,7 @@ mod paired_retry_tests {
+             lds_meetings: [0; 2],
+             constant_reads: Vec::new(),
+             slot_views: Vec::new(),
++            mesh_emu: None,
+         }
+     }
+ 
+diff --git a/launcher/src/main.ts b/launcher/src/main.ts
+index 71f585d..f67b7db 100644
+--- a/launcher/src/main.ts
++++ b/launcher/src/main.ts
+@@ -276,7 +276,7 @@ function selectedRuntimes() {
+ function frameGenerationOptions(): SegmentedOption[] {
+   const gen = settingValue('frame_generator')
+   const xessNonIntel = gen === 'xess' && !isIntelGpu()
+-  const fsrOnly2x = gen === 'fsr' || gen === 'ditto'
++  const fsrOnly2x = gen === 'fsr' || gen === 'ditto' || (gen === 'default' && (vendor(hardware) === 'amd' || vendor(hardware) === 'intel'))
+   if (!xessNonIntel && !fsrOnly2x) return segmentedTitleControls.frame_generation
+   const reason = fsrOnly2x
+     ? 'FSR Frame Generation supports 2× only.'
