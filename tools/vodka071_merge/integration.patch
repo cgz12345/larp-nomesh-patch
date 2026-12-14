@@ -104,10 +104,29 @@ index 364513c..8a15451 100644
          // A dispatch no present took: its reset still counts.
          carry_reset(submitted.as_mut(), &mut inputs, |i| &mut i.reset);
 diff --git a/crates/larp-gpu/src/draw.rs b/crates/larp-gpu/src/draw.rs
-index a4e0f98..7950497 100644
+index a4e0f98..0965ccd 100644
 --- a/crates/larp-gpu/src/draw.rs
 +++ b/crates/larp-gpu/src/draw.rs
-@@ -1059,7 +1059,7 @@ fn bind_record(captured: Option<&[[u64; 4]]>, table: u64, in_heap: u32, i: usize
+@@ -34,6 +34,18 @@ mod water;
+ /// instead drop the bind so the next draw can retry it.
+ type Lookup<T> = Result<Option<T>, UploadUnavailable>;
+ 
++fn batch_root_or_zero(view: Lookup<u64>, zero: impl FnOnce() -> Option<u64>) -> Option<u64> {
++    view.ok()?.or_else(zero)
++}
++
++#[test]
++fn mesh_batch_root_does_not_hide_upload_failure() {
++    assert_eq!(batch_root_or_zero(Ok(Some(256)), || panic!("unexpected fallback")), Some(256));
++    assert_eq!(batch_root_or_zero(Ok(None), || Some(512)), Some(512));
++    assert_eq!(batch_root_or_zero(Ok(None), || None), None);
++    assert_eq!(batch_root_or_zero(Err(UploadUnavailable), || panic!("unexpected fallback")), None);
++}
++
+ /// A root argument as the title set it.
+ #[derive(Debug, Clone, Default)]
+ enum Root {
+@@ -1059,7 +1071,7 @@ fn bind_record(captured: Option<&[[u64; 4]]>, table: u64, in_heap: u32, i: usize
      }
  }
  
@@ -116,7 +135,7 @@ index a4e0f98..7950497 100644
  struct SingleSlots {
      heap: usize,
      remaining: std::ops::Range<u32>,
-@@ -7224,14 +7224,18 @@ impl State {
+@@ -7224,14 +7236,18 @@ impl State {
          } else {
              None
          };
@@ -139,7 +158,7 @@ index a4e0f98..7950497 100644
                      continue;
                  }
                  if let RootType::Other(kind) = u.root {
-@@ -7245,8 +7249,8 @@ impl State {
+@@ -7245,8 +7261,8 @@ impl State {
                      None => self.user_value(false, u.slot, u.root, u.dword),
                  };
              }
@@ -150,29 +169,37 @@ index a4e0f98..7950497 100644
          self.scratch.made = made;
  
          let mut views = crate::mesh_emu::InlineList::<(u32, u8, u64), 8>::new();
-@@ -7291,7 +7295,7 @@ impl State {
+@@ -7290,9 +7306,10 @@ impl State {
+                     continue;
                  };
                  if srv {
-                     let gpu = self
+-                    let gpu = self
 -                        .root_srv(list, address, size, plan.biased(slot))
-+                        .root_srv(list, address, size, plan.biased(slot)).ok()?
-                         .or_else(crate::shadow::zeros)?;
+-                        .or_else(crate::shadow::zeros)?;
++                    let gpu = batch_root_or_zero(
++                        self.root_srv(list, address, size, plan.biased(slot)),
++                        crate::shadow::zeros,
++                    )?;
                      views.push((param, 1, gpu));
                      continue;
-@@ -7300,8 +7304,10 @@ impl State {
+                 }
+@@ -7300,8 +7317,13 @@ impl State {
                      .upload_view(list, address)
                      .map(|(_, gpu)| gpu)
                      .filter(|gpu| gpu % 256 == 0);
 -                let gpu = block.or_else(|| root_view(list, &mut self.memo, address, size))
 -                    .or_else(crate::shadow::zeros)?;
-+                let gpu = match block {
-+                    Some(gpu) => Some(gpu),
-+                    None => root_view(list, &mut self.memo, address, size).ok()?,
-+                }.or_else(crate::shadow::zeros)?;
++                let gpu = batch_root_or_zero(
++                    match block {
++                        Some(gpu) => Ok(Some(gpu)),
++                        None => root_view(list, &mut self.memo, address, size),
++                    },
++                    crate::shadow::zeros,
++                )?;
                  views.push((param, 0, gpu));
              }
          }
-@@ -10304,6 +10310,10 @@ impl State {
+@@ -10304,6 +10326,10 @@ impl State {
              return false;
          }
          let (arguments, len, count) = (records.address, records.bytes, records.counter);
@@ -183,7 +210,7 @@ index a4e0f98..7950497 100644
          if kind == INDEXED && !valid_index_view(self.index) {
              setup_failed("invalid index buffer view");
              return false;
-@@ -10358,7 +10368,7 @@ impl State {
+@@ -10358,7 +10384,7 @@ impl State {
          };
          let hash = based.and(p.stages.first()).map(|stage| stage.shader.hash.as_str());
          let exempt = hash.and_then(crate::indirect::bounded)
@@ -192,7 +219,7 @@ index a4e0f98..7950497 100644
          let parts = based
              .filter(|_| exempt.is_none() && has_host_signature(DISPATCH, crate::indirect::PART_BYTES as u32));
          let (clamped, at, exec_kind, exec_stride) = {
-@@ -11700,76 +11710,6 @@ mod tests {
+@@ -11700,76 +11726,6 @@ mod tests {
          assert!(built.records.is_empty());
      }
  
@@ -794,10 +821,28 @@ index 01bab49..5874ae9 100644
              container: Vec::new(),
              builder_spilled: OnceLock::new(),
 diff --git a/crates/larp-gpu/src/sessionwatch.rs b/crates/larp-gpu/src/sessionwatch.rs
-index 2466e28..8e43d4c 100644
+index 2466e28..a83af63 100644
 --- a/crates/larp-gpu/src/sessionwatch.rs
 +++ b/crates/larp-gpu/src/sessionwatch.rs
-@@ -436,6 +436,12 @@ fn figures() -> Vec<Figure> {
+@@ -201,7 +201,16 @@ fn changes(from: &[Figure], to: &[Figure]) -> String {
+ /// Every figure with its change since `from` (where there is one).
+ fn all(from: Option<&[Figure]>, to: &[Figure]) -> String {
+     to.iter()
+-        .filter(|t| t.value != 0)
++        .filter(|t| {
++            t.value != 0
++                || matches!(
++                    t.name,
++                    "retirement queue objects"
++                        | "unretired submission tags"
++                        | "graphics queue fence backlog"
++                        | "compute queue fence backlog"
++                )
++        })
+         .map(|t| {
+             let d = from
+                 .and_then(|f| f.iter().find(|f| f.name == t.name))
+@@ -436,6 +445,12 @@ fn figures() -> Vec<Figure> {
      out.push(Figure::bytes("shader cache containers", shader_bytes));
      out.push(Figure::bytes("shader cache translations", translation_bytes));
      out.push(Figure::count("retirement queue objects", crate::host::retired_waiting() as u64));
@@ -810,6 +855,36 @@ index 2466e28..8e43d4c 100644
      // Last, so the figures before keep their places: the process's commit
      // (its private bytes), then the system's, to tell the two apart.
      out.push(Figure::bytes("the process's commit", crate::host::private_bytes()));
+@@ -620,6 +635,29 @@ mod tests {
+         lines
+     }
+ 
++    #[test]
++    fn zero_retirement_backlogs_are_distinguished_from_missing_samples() {
++        let before = [
++            Figure::count("retirement queue objects", 20),
++            Figure::count("unretired submission tags", 5),
++            Figure::count("graphics queue fence backlog", 2),
++            Figure::count("compute queue fence backlog", 1),
++        ];
++        let after = [
++            Figure::count("retirement queue objects", 0),
++            Figure::count("unretired submission tags", 0),
++            Figure::count("graphics queue fence backlog", 0),
++            Figure::count("compute queue fence backlog", 0),
++            Figure::count("unrelated empty pool", 0),
++        ];
++        let line = all(Some(&before), &after);
++        assert_eq!(
++            line,
++            "retirement queue objects 0 (-20), unretired submission tags 0 (-5), graphics queue fence backlog 0 (-2), compute queue fence backlog 0 (-1)"
++        );
++        assert!(all(None, &[]).is_empty());
++    }
++
+     #[test]
+     fn the_switch_is_on_unless_turned_off() {
+         use std::ffi::OsStr;
 diff --git a/crates/larp-gpu/src/shader_cache.rs b/crates/larp-gpu/src/shader_cache.rs
 index 394b70a..b90e991 100644
 --- a/crates/larp-gpu/src/shader_cache.rs
@@ -981,6 +1056,37 @@ index 116030d..5c6555b 100644
 -    holding_span(&map, address, end).is_some()
 +    holding(&map, address, end).is_some()
  }
+diff --git a/crates/larp-hle/src/modules/dsp.rs b/crates/larp-hle/src/modules/dsp.rs
+index c8c8757..69905b2 100644
+--- a/crates/larp-hle/src/modules/dsp.rs
++++ b/crates/larp-hle/src/modules/dsp.rs
+@@ -81,7 +81,6 @@ pub struct Stream {
+     /// `None` for every other stream, whose output is silence.
+     conv: Mutex<Option<conv::Convolver>>,
+     dry: bool,
+-    spare: Mutex<Vec<Vec<f32>>>,
+ }
+ 
+ const MAX_IN_FLIGHT: u32 = 2;
+@@ -637,7 +636,6 @@ pub extern "system" fn XDspActivate(
+         blocks: Blocks::default(),
+         conv: Mutex::new(conv),
+         dry,
+-        spare: Mutex::new(Vec::new()),
+     });
+     // SAFETY: checked non-null.
+     unsafe {
+@@ -933,8 +931,8 @@ mod regression {
+         let mut stream = Stream {
+             dsp: std::ptr::null_mut(), frames: conv::BLOCK as u32, channels: 1,
+             status: Box::new(UnsafeCell::new(Status { submitted: 0, completed: 0, reserved: 0, result: S_OK })),
+-            id: 0, asynchronous: false, in_flight: AtomicU32::new(0),
+-            conv: Mutex::new(conv::Convolver::new(&ir)), dry: false, spare: Mutex::new(Vec::new()),
++            id: 0, asynchronous: false, blocks: Blocks::default(),
++            conv: Mutex::new(conv::Convolver::new(&ir)), dry: false,
+         };
+         let mut overlapped = [0.75; conv::BLOCK + 1];
+         let ptr = overlapped.as_mut_ptr();
 diff --git a/crates/larp-hle/src/settings/menu.rs b/crates/larp-hle/src/settings/menu.rs
 index 49eb32b..0afb7cf 100644
 --- a/crates/larp-hle/src/settings/menu.rs
@@ -1692,7 +1798,7 @@ index 71f585d..361656c 100644
        }
        break
 diff --git a/launcher/src/runtimePlan.ts b/launcher/src/runtimePlan.ts
-index 300ea3a..0e1a191 100644
+index 300ea3a..18c1477 100644
 --- a/launcher/src/runtimePlan.ts
 +++ b/launcher/src/runtimePlan.ts
 @@ -7,12 +7,18 @@ export function vendor(gpu?: Hardware): 'nvidia' | 'amd' | 'intel' | 'unknown' {
@@ -1700,7 +1806,7 @@ index 300ea3a..0e1a191 100644
    }
    const name = gpu?.gpu ?? ''
 -  if (/nvidia|geforce|rtx|gtx/i.test(name)) return 'nvidia'
-+  if (/nvidia|geforce|rtx|gtx|tesla|quadro/i.test(name)) return 'nvidia'
++  if (/nvidia|geforce|rtx|gtx|tesla|quadro|titan/i.test(name)) return 'nvidia'
    if (/amd|radeon/i.test(name)) return 'amd'
    if (/intel|\barc\b/i.test(name)) return 'intel'
    return 'unknown'
@@ -1709,7 +1815,7 @@ index 300ea3a..0e1a191 100644
 +export function dlssCandidate(gpu?: Hardware): boolean {
 +  if (vendor(gpu) !== 'nvidia') return false
 +  const name = gpu?.gpu ?? ''
-+  return !/\b(?:gtx|gt\s+\d+|(?:tesla\s+)?(?:v100|p100|p40|p4|m40|m60|k80|k40|k20)|quadro\s+[kmp]\d+)\b/i.test(name)
++  return !/\b(?:gtx|gt\s+\d+|(?:tesla\s+)?(?:v100|p100|p40|p6|p4|m40|m60|m10|m6|k80|k40|k20)|quadro\s+[kmp]\d+|titan\s+(?:xp?|v|z))\b/i.test(name)
 +}
 +
  interface Selection {
@@ -1739,7 +1845,7 @@ index b0398c7..aeb8c5b 100644
      saveConfig: async text => { notice = text },
    }
 diff --git a/launcher/tests/mods.test.mjs b/launcher/tests/mods.test.mjs
-index db51061..80dd5d6 100644
+index db51061..423a483 100644
 --- a/launcher/tests/mods.test.mjs
 +++ b/launcher/tests/mods.test.mjs
 @@ -2,7 +2,7 @@ import assert from 'node:assert/strict'
@@ -1751,18 +1857,19 @@ index db51061..80dd5d6 100644
  
  registerHooks({
    resolve(specifier, context, next) {
-@@ -72,6 +72,18 @@ test('only recommend packages needed by the selected GPU and features', () => {
+@@ -72,6 +72,19 @@ test('only recommend packages needed by the selected GPU and features', () => {
    assert.equal(vendor({ gpu: 'Intel Arc' }), 'intel')
    assert.equal(vendor(), 'unknown')
  })
 +test('known legacy NVIDIA GPUs recommend FSR without disabling NVIDIA driver features', () => {
-+  for (const gpu of ['GeForce GTX 1060', 'GeForce GT 1030', 'Tesla V100', 'Tesla M40', 'Quadro P4000']) {
++  for (const gpu of ['GeForce GTX 1060', 'GeForce GT 1030', 'Tesla V100', 'Tesla M40', 'Tesla M10', 'Quadro P4000', 'TITAN Xp', 'TITAN V']) {
 +    const hardware = { gpu, vendorId: 0x10de }
 +    assert.equal(vendor(hardware), 'nvidia')
 +    assert.equal(dlssCandidate(hardware), false)
 +    const plan = runtimePlan(packages, hardware, { ...settings, generation: '2x', unlocker: true })
 +    assert.deepEqual(plan.recommended.map(p => p.id), ['agility', 'sdl', 'fsr'])
 +  }
++  assert.equal(dlssCandidate({ gpu: 'TITAN RTX', vendorId: 0x10de }), true)
 +  assert.equal(dlssCandidate({ gpu: 'NVIDIA RTX A4000', vendorId: 0x10de }), true)
 +  assert.equal(dlssCandidate({ gpu: 'NVIDIA GeForce RTX 3060', vendorId: 0x10de }), true)
 +  assert.equal(dlssCandidate({ vendorId: 0x10de }), true)
