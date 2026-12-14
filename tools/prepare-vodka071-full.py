@@ -6,6 +6,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import zipfile
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
@@ -29,6 +30,15 @@ def digest(path, values):
 def write_json(path, data):
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text(json.dumps(data, ensure_ascii=False, indent=2) + "\n", encoding="utf-8", newline="\n")
+
+def snapshot(root, target):
+    names = set(output(root, "ls-files").splitlines())
+    suffixes = {".rs", ".toml", ".ts", ".mjs", ".json", ".py", ".lock", ".yml", ".ps1"}
+    with zipfile.ZipFile(target, "w", compression=zipfile.ZIP_DEFLATED, compresslevel=5) as z:
+        for name in sorted(names):
+            path = root / name
+            if path.is_file() and path.suffix in suffixes and (name.startswith(("crates/", "launcher/", "tools/", "scripts/")) or "/" not in name):
+                z.write(path, name)
 
 def resolve(root, report):
     choices = json.loads(RESOLUTIONS.read_text(encoding="utf-8")) if RESOLUTIONS.exists() else {}
@@ -71,6 +81,8 @@ def resolve(root, report):
                 unresolved.append(dict(file=name, id=key, kind="hunk", ours=ours, base=base, theirs=theirs,
                                        before=before, after=after))
                 missing = True
+                pieces.extend([source[last:m.start()], m.group(0)])
+                last = m.end()
                 continue
             used.add(key)
             replacement = {"ours": ours, "base": base, "theirs": theirs}.get(choice) if isinstance(choice, str) else choice["text"]
@@ -78,12 +90,12 @@ def resolve(root, report):
                 raise RuntimeError(f"invalid resolution {key}")
             pieces.extend([source[last:m.start()], replacement])
             last = m.end()
+        pieces.append(source[last:])
+        resolved = "".join(pieces)
+        file.write_text(resolved, encoding="utf-8", newline="\n")
         if not missing:
-            pieces.append(source[last:])
-            resolved = "".join(pieces)
             if re.search(r"(?m)^(<<<<<<< |\|\|\|\|\|\|\| |>>>>>>> )", resolved):
                 raise RuntimeError(f"remaining conflict marker in {name}")
-            file.write_text(resolved, encoding="utf-8", newline="\n")
             git(root, "add", "--", name)
     write_json(report, dict(base=BASE, target=TARGET, conflict_files=paths, unresolved=unresolved,
                             decisions_used=sorted(used)))
@@ -91,6 +103,7 @@ def resolve(root, report):
     for item in unresolved:
         print("V071_CONFLICT " + json.dumps(item, ensure_ascii=True), flush=True)
     if unresolved:
+        snapshot(root, report.parent / "review-source.zip")
         raise SystemExit("Explicit merge resolutions required; no candidate generated")
     if used != set(choices):
         raise RuntimeError(f"unused merge resolutions: {sorted(set(choices) - used)}")

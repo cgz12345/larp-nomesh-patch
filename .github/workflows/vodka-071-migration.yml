@@ -38,4 +38,155 @@ jobs:
           path: |
             merge071.json
             full071.json
+            review-source.zip
           if-no-files-found: warn
+
+  native:
+    needs: merge-review
+    runs-on: windows-2025
+    timeout-minutes: 90
+    steps:
+      - run: |
+          git config --global core.autocrlf false
+          git config --global core.longpaths true
+      - uses: actions/checkout@v4
+      - name: Fetch pinned upstream history
+        shell: pwsh
+        run: |
+          git init vodka-base
+          git -C vodka-base fetch --no-tags https://github.com/skuza-oss/vodka.git 8c65543e1b02bdb7c3c84e28a6f285f5685c7121:refs/heads/replay-base ad61e45734ef790fe2de3f16e425eb566e48fc2d:refs/heads/vodka070 18918459d5c196a6a7704b281de2ac7b06334567:refs/heads/vodka-head 0585b4086b34ce767e0e2e16274ddab240ceba9a:refs/heads/vodka071
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          git -C vodka-base checkout --detach refs/heads/replay-base
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - name: Rebuild full development source
+        run: python tools/prepare-vodka071-full.py --vodka vodka-base --out vodka-integration --ledger full071.json --report merge071.json
+      - name: Fetch SDK
+        working-directory: vodka-integration
+        run: ./tools/fetch-ffx.ps1
+      - name: Shader regression tests
+        working-directory: vodka-integration
+        run: cargo test --locked -p larp-shader --lib
+      - name: Native Windows runtime and test code
+        working-directory: vodka-integration
+        run: cargo check --locked -p larp -p larp-gpu -p larp-hle -p larp-game --tests
+      - name: GPU regression tests
+        working-directory: vodka-integration
+        env:
+          LARP_D3D12_DEBUG: 1
+        run: |
+          cargo test --locked -p larp-gpu --lib zero_buffer_failure_retries_next_frame
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          cargo test --locked -p larp-gpu --lib recorded_piece_rejects_reuse_and_padding
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          cargo test --locked -p larp-gpu --lib texheap::tests
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          cargo test --locked -p larp-gpu --lib overlap_tests
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          cargo test --locked -p larp-gpu --lib cardmem::tests
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          cargo test --locked -p larp-gpu --lib poolheap::reset_tests
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          cargo test --locked -p larp-gpu --lib nomesh_profile_readback_preserves_existing_bits
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          cargo test --locked -p larp-gpu --lib glass_prepass_defaults_to_known_rdna3_devices_only
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          cargo test --locked -p larp-gpu --lib ownedslab::tests
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          cargo test --locked -p larp-gpu --lib copyheaps::tests
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          cargo test --locked -p larp-gpu --lib all_shadow_slab_routes_use_the_same_override_policy
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          cargo test --locked -p larp-gpu --lib sync_none_is_kept
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          cargo test --locked -p larp-gpu --lib portable_layout_on_wine_and_radeon
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          cargo test --locked -p larp-gpu --lib peer_upload_pool_reuses_bounds_and_trims
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          cargo test --locked -p larp-gpu --lib peer_secondary
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          cargo test --locked -p larp-gpu --lib own_scale_tests
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          cargo test --locked -p larp-gpu --lib peer_r16_typeless_uses_depth_interpretation_only_for_depth
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          cargo test --locked -p larp-gpu --lib mip_bias::tests
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          cargo test --locked -p larp-gpu --lib shadow_slab_defaults_follow_adapter_capacity
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          cargo test --locked -p larp-gpu --lib auto_category_target
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          cargo test --locked -p larp-gpu --lib wake_targets_match_worker_eligibility
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          cargo test --locked -p larp-gpu --lib tile_copy_tests
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          cargo test --locked -p larp-gpu --lib output_views_match_native_ambient_shader_types
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          cargo test --locked -p larp-gpu --lib peer_descriptor_heap_classes_are_disjoint
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          cargo test --locked -p larp-gpu --lib peer_compute_preload_requires_opt_in_and_history
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          cargo test --locked -p larp-gpu --lib series_s_native_requires_checked_pools_a_pc_upscaler_and_an_exact_supported_output
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          cargo test --locked -p larp-gpu --lib gcn_fast_profile_preserves_low_memory_and_non_gcn_defaults
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          cargo test --locked -p larp-gpu --lib mesh_switch_matrix
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          cargo test --locked -p larp-gpu --lib fast_indirect_never_reduces_original_group_capacity
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          cargo test --locked -p larp-gpu --lib indirect_fast_cap_preserves_coverage
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          cargo test --locked -p larp-gpu --lib mesh_batch_before_tracks_high_slots_and_fresh_resources
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          cargo test --locked -p larp-hle --lib xgamesave
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          cargo test --locked -p larp-hle --lib menu_release_cannot_lock_game_input_indefinitely
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          cargo test --locked -p larp-gpu --lib compiled_pipeline_recency_advances_and_does_not_regress
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          cargo test --locked -p larp-gpu --lib ambient::tests -- --nocapture
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          cargo test --locked -p larp --bin vodka explicit_async_keeps_title_context_count_with_no_worker_override
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          cargo test --locked -p larp-gpu --lib sparse::tests -- --nocapture
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          cargo test --locked -p larp-gpu --lib v100_mesh_emu_full_e2e_test -- --nocapture
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+  launcher:
+    needs: merge-review
+    runs-on: windows-2025
+    timeout-minutes: 60
+    steps:
+      - run: |
+          git config --global core.autocrlf false
+          git config --global core.longpaths true
+      - uses: actions/checkout@v4
+      - name: Fetch pinned upstream history
+        shell: pwsh
+        run: |
+          git init vodka-base
+          git -C vodka-base fetch --no-tags https://github.com/skuza-oss/vodka.git 8c65543e1b02bdb7c3c84e28a6f285f5685c7121:refs/heads/replay-base ad61e45734ef790fe2de3f16e425eb566e48fc2d:refs/heads/vodka070 18918459d5c196a6a7704b281de2ac7b06334567:refs/heads/vodka-head 0585b4086b34ce767e0e2e16274ddab240ceba9a:refs/heads/vodka071
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          git -C vodka-base checkout --detach refs/heads/replay-base
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - name: Rebuild full development source
+        run: python tools/prepare-vodka071-full.py --vodka vodka-base --out vodka-integration --ledger full071.json --report merge071.json
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 10
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: Launcher frontend
+        working-directory: vodka-integration/launcher
+        run: |
+          pnpm install --frozen-lockfile
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          pnpm run build
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          pnpm test
+      - name: Launcher Rust
+        working-directory: vodka-integration/launcher/src-tauri
+        run: |
+          cargo check --locked --tests
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          cargo test --locked nomesh_rejects_upstream_update_and_rollback
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
