@@ -1,8 +1,13 @@
 import importlib.util
+import json
+import subprocess
+import sys
+import tempfile
 import unittest
 from pathlib import Path
 
-spec = importlib.util.spec_from_file_location("lifecycle", Path(__file__).with_name("memory-lifecycle.py"))
+TOOL = Path(__file__).with_name("memory-lifecycle.py")
+spec = importlib.util.spec_from_file_location("lifecycle", TOOL)
 mod = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(mod)
 
@@ -12,11 +17,40 @@ class LifecycleTest(unittest.TestCase):
         log = ("2026-12-11T01:00:00Z INFO session watch (on): minute 1: in the world 21.5 fps; "
                "the card's own in\n use 5500, its budget 7000, alias memory out\nside current layouts 50, "
                "retirement queue objects 12\n").encode("utf-16")
-        point = mod.samples(log)[0]
+        point = mod.sample_sessions(log)[0][0]
         self.assertEqual(point["fps"], 21.5)
         self.assertEqual(point["local_mib"], 5500)
         self.assertEqual(point["alias_retired_mib"], 50)
         self.assertEqual(point["retire_objects"], 12)
+
+    def test_launcher_records_do_not_share_metrics(self):
+        log = (b"[stderr] 2026-12-13T01:00:00Z INFO session watch (on): minute 1: "
+               b"no second of it in the world; the card's own in use 100\n"
+               b"[stdout] 2026-12-13T01:00:01Z INFO unrelated retirement queue objects 999\n"
+               b"[stderr] 2026-12-13T01:01:00Z INFO session watch (on): minute 2: "
+               b"in the world 16.3 fps; the card's own in use 500, retirement queue objects 42\n")
+        self.assertEqual(mod.sample_sessions(log), [[
+            {"minute": 1, "local_mib": 100},
+            {"minute": 2, "fps": 16.3, "local_mib": 500, "retire_objects": 42},
+        ]])
+
+    def test_cli_preserves_short_runs_with_repeated_minutes(self):
+        log = (b"[stderr] 2026-12-13T01:00:00Z INFO session watch (on): minute 1: "
+               b"in the world 14.3 fps; retirement queue objects 66\n"
+               b"[stderr] 2026-12-13T01:03:00Z INFO session watch (on): minute 1: "
+               b"in the world 10.2 fps; retirement queue objects 42\n")
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "launcher.log"
+            path.write_bytes(log)
+            report = json.loads(subprocess.check_output([sys.executable, str(TOOL), str(path)]))
+            self.assertEqual(report["status"], "multiple_sessions")
+            self.assertEqual([item["status"] for item in report["sessions"]],
+                             ["insufficient_post_warmup_samples"] * 2)
+            raw = json.loads(subprocess.check_output([sys.executable, str(TOOL), str(path), "--samples"]))
+        self.assertEqual(raw["sessions"], [
+            [{"minute": 1, "fps": 14.3, "retire_objects": 66}],
+            [{"minute": 1, "fps": 10.2, "retire_objects": 42}],
+        ])
 
     def test_long_session_plateau_and_retained_memory(self):
         points = [{"minute": i, "fps": 20, "local_mib": 6000,
