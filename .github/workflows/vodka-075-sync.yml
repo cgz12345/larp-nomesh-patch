@@ -36,7 +36,7 @@ jobs:
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           python tools/prepare-vodka075.py --vodka vodka-base --out vodka-candidate --ledger candidate075.json
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          python tools/verify-vodka071-source.py --source vodka-candidate --ledger candidate075.json --expected-tree 5b8797af2395ada500cfc6059fd26183bd66673d
+          python tools/verify-vodka071-source.py --source vodka-candidate --ledger candidate075.json --expected-tree 4f39fe980057f5d9a435054361e8ad24445ba66c
       - name: Memory lifecycle and compact layout generator tests
         run: |
           python tools/test-memory-lifecycle.py
@@ -114,7 +114,11 @@ jobs:
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           cargo test --locked -p larp-gpu --lib shader_replace::tests
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          cargo test --locked -p larp-gpu --lib ownedslab
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           cargo test --locked -p larp-gpu --lib dlssfg::tests
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          cargo test --locked -p larp-gpu --lib frame_generation_
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           cargo test --locked -p larp-gpu --lib pressure_trim_releases_current_only_after_all_work_and_idle_grace
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }

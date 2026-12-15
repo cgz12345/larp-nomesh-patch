@@ -1,0 +1,240 @@
+diff --git a/crates/larp-gpu/src/dlssfg.rs b/crates/larp-gpu/src/dlssfg.rs
+index caefafe..ee8ad1e 100644
+--- a/crates/larp-gpu/src/dlssfg.rs
++++ b/crates/larp-gpu/src/dlssfg.rs
+@@ -78,6 +78,7 @@ use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering::Relaxed};
+ use std::sync::{Arc, Condvar, Mutex, MutexGuard, Once, OnceLock};
+ use std::time::{Duration, Instant};
+ 
++use windows::Win32::Foundation::{CloseHandle, HANDLE, WAIT_OBJECT_0};
+ use windows::Win32::Graphics::Direct3D12::{
+     D3D12_COMMAND_LIST_TYPE_DIRECT, D3D12_FENCE_FLAG_NONE, D3D12_HEAP_FLAG_NONE, D3D12_HEAP_PROPERTIES,
+     D3D12_HEAP_TYPE_DEFAULT, D3D12_RESOURCE_DESC, D3D12_RESOURCE_DIMENSION_TEXTURE2D,
+@@ -89,6 +90,7 @@ use windows::Win32::Graphics::Direct3D12::{
+ };
+ use windows::Win32::Graphics::Dxgi::Common::{DXGI_FORMAT, DXGI_SAMPLE_DESC};
+ use windows::Win32::Graphics::Dxgi::IDXGISwapChain3;
++use windows::Win32::System::Threading::{CreateEventW, ResetEvent, WaitForSingleObject};
+ use windows::core::Interface;
+ 
+ use crate::host::{Host, HostList, transition};
+@@ -1273,6 +1275,7 @@ struct Presenting {
+     /// The size and format of the swap chain's buffers.
+     window: ([u32; 2], DXGI_FORMAT),
+     fence: ID3D12Fence,
++    wait_event: HANDLE,
+     /// The value last signalled behind a list of ours.
+     sent: u64,
+     lists: Vec<OwnList>,
+@@ -1305,6 +1308,15 @@ struct Presenting {
+ // used by whoever holds the lock) and plain values.
+ unsafe impl Send for Presenting {}
+ 
++impl Drop for Presenting {
++    fn drop(&mut self) {
++        // SAFETY: the handle was created by `Presenting::new` and is owned by this value.
++        if !self.wait_event.is_invalid() {
++            let _ = unsafe { CloseHandle(self.wait_event) };
++        }
++    }
++}
++
+ static PRESENTING: Mutex<Option<Presenting>> = Mutex::new(None);
+ 
+ /// Told when [`Presenting::waiting`] gains a picture.
+@@ -1340,6 +1352,10 @@ fn frame_generation_backpressure_waits_only_at_capacity() {
+     assert_eq!(fg_wait_target([17, 23, 15, 16, 24, 20, 21, 18].into_iter(), 14), Some(15));
+ }
+ 
++fn fg_wait_slice_ms(remaining: Duration) -> u32 {
++    remaining.as_millis().clamp(1, 100) as u32
++}
++
+ impl Presenting {
+     fn wait_value(&self, target: u64) {
+         if self.completed() >= target {
+@@ -1347,13 +1363,31 @@ impl Presenting {
+         }
+         let _noted = crate::stall::doing(crate::stall::Doing::FrameGenWait, target);
+         let until = Instant::now() + Duration::from_secs(10);
+-        while self.completed() < target {
+-            if Instant::now() >= until {
++        // SAFETY: `wait_event` is a live auto-reset event owned by this value.
++        // Reset before arming so a stale signal from an earlier wait cannot cause
++        // a spurious wakeup; if the GPU already reached `target`, D3D12 signals
++        // the event immediately on `SetEventOnCompletion`.
++        let _ = unsafe { ResetEvent(self.wait_event) };
++        let armed = unsafe { self.fence.SetEventOnCompletion(target, self.wait_event) }.is_ok();
++        loop {
++            if self.completed() >= target {
++                return;
++            }
++            let Some(remaining) = until.checked_duration_since(Instant::now()) else {
+                 crate::host::fail(format_args!(
+                     "frame generation: timed out waiting for fence {target}; context and textures still in use"
+                 ));
++            };
++            if armed {
++                let slice = fg_wait_slice_ms(remaining);
++                // SAFETY: `wait_event` is a live auto-reset event owned by this value.
++                let waited = unsafe { WaitForSingleObject(self.wait_event, slice) };
++                if waited == WAIT_OBJECT_0 && self.completed() >= target {
++                    return;
++                }
++            } else {
++                std::thread::sleep(remaining.min(Duration::from_micros(200)));
+             }
+-            std::thread::sleep(Duration::from_micros(200));
+         }
+     }
+ 
+@@ -1366,10 +1400,13 @@ impl Presenting {
+     fn new(host: &Host, swap_chain: &IDXGISwapChain3, window: ([u32; 2], DXGI_FORMAT)) -> Option<Presenting> {
+         // SAFETY: plain object creation.
+         let fence = unsafe { host.device.CreateFence::<ID3D12Fence>(0, D3D12_FENCE_FLAG_NONE) }.ok()?;
++        // SAFETY: plain auto-reset unnamed event owned by `Presenting` and closed on drop.
++        let wait_event = unsafe { CreateEventW(None, false, false, None) }.ok()?;
+         Some(Presenting {
+             swap_chain: swap_chain.clone(),
+             window,
+             fence,
++            wait_event,
+             sent: 0,
+             lists: Vec::new(),
+             pictures: None,
+@@ -3000,6 +3037,15 @@ mod tests {
+         }
+     }
+ 
++    #[test]
++    fn frame_generation_wait_slice_is_bounded() {
++        use super::{Duration, fg_wait_slice_ms};
++        assert_eq!(fg_wait_slice_ms(Duration::ZERO), 1);
++        assert_eq!(fg_wait_slice_ms(Duration::from_micros(200)), 1);
++        assert_eq!(fg_wait_slice_ms(Duration::from_millis(17)), 17);
++        assert_eq!(fg_wait_slice_ms(Duration::from_secs(10)), 100);
++    }
++
+     #[test]
+     fn input_copy_pool_uses_only_idle_slots() {
+         let pool: Vec<_> = (0..COPY_SLOTS).map(Arc::new).collect();
+diff --git a/crates/larp-gpu/src/ownedslab.rs b/crates/larp-gpu/src/ownedslab.rs
+index 39cbd48..bd87c42 100644
+--- a/crates/larp-gpu/src/ownedslab.rs
++++ b/crates/larp-gpu/src/ownedslab.rs
+@@ -217,8 +217,14 @@ fn place_owned<H: Clone>(
+     out.placed
+ }
+ 
++/// Real 8 GB GPUs on Windows report slightly less than 8192 MiB via DXGI
++/// `DedicatedVideoMemory` due to driver/firmware reservations (e.g. RX 580 8 GB
++/// reports 8170 MiB). Use a 7500 MiB floor so 8 GB cards opt in by default
++/// while 4–6 GB cards stay off.
++const SHADOW_SLABS_MIN_VRAM_BYTES: u64 = 7_500u64 << 20;
++
+ fn shadow_slabs_default(dedicated_bytes: u64) -> bool {
+-    dedicated_bytes >= (8u64 << 30)
++    dedicated_bytes >= SHADOW_SLABS_MIN_VRAM_BYTES
+ }
+ 
+ fn shadow_slabs_policy(dedicated_bytes: u64, override_value: Option<&std::ffi::OsStr>) -> bool {
+@@ -249,6 +255,9 @@ fn shadow_slab_defaults_follow_adapter_capacity() {
+     assert!(!shadow_slabs_default(0));
+     assert!(!shadow_slabs_default(4u64 << 30));
+     assert!(!shadow_slabs_default(6u64 << 30));
++    assert!(!shadow_slabs_default(7_499u64 << 20));
++    assert!(shadow_slabs_default(8_079u64 << 20));
++    assert!(shadow_slabs_default(8_170u64 << 20));
+     assert!(shadow_slabs_default(8u64 << 30));
+     assert!(shadow_slabs_default(16u64 << 30));
+ }
+diff --git a/crates/larp-shader/src/emit/lower.rs b/crates/larp-shader/src/emit/lower.rs
+index 734e1bd..b596b56 100644
+--- a/crates/larp-shader/src/emit/lower.rs
++++ b/crates/larp-shader/src/emit/lower.rs
+@@ -92,6 +92,9 @@ fn legacy_product(m: &mut Module, block: usize, a: V, b: V, fast: bool) -> V {
+         return product;
+     }
+     let zero = m.f32(0);
++    if super::legacy_mul_add_zero() {
++        return m.bin(block, Bin::Add, product, zero);
++    }
+     // NVIDIA host float fast-path (ported from longroad 630bdb4 / VIctory-RTX 7ef45ba4):
+     // check only the non-constant factor when one factor is a finite non-zero normal constant;
+     // for two dynamic operands fall through to the 2-compare baseline instead of emitting
+@@ -158,6 +161,25 @@ fn legacy_product_fast_path_emits_one_instruction() {
+     }
+ }
+ 
++#[cfg(test)]
++#[test]
++fn legacy_mul_add_zero_is_opt_in_and_emits_mul_add_zero() {
++    let prev = super::set_test_legacy_mul_add_zero(Some(false));
++    let mut m_default = Module::default();
++    let b0 = m_default.new_block();
++    let zero0 = m_default.f32(0);
++    let inf0 = m_default.f32(f32::INFINITY.to_bits());
++    assert_eq!(legacy_product(&mut m_default, b0, zero0, inf0, false), V::Inst(4));
++
++    super::set_test_legacy_mul_add_zero(Some(true));
++    let mut m_opt = Module::default();
++    let b1 = m_opt.new_block();
++    let zero1 = m_opt.f32(0);
++    let inf1 = m_opt.f32(f32::INFINITY.to_bits());
++    assert_eq!(legacy_product(&mut m_opt, b1, zero1, inf1, false), V::Inst(1));
++    super::set_test_legacy_mul_add_zero(prev);
++}
++
+ /// The ten class bits are sNaN, qNaN, -inf, -normal, -subnormal, -0,
+ /// +0, +subnormal, +normal and +inf, in that order.
+ pub(super) fn emit_float_class(
+diff --git a/crates/larp-shader/src/emit/mod.rs b/crates/larp-shader/src/emit/mod.rs
+index 936dfdb..f2d1ded 100644
+--- a/crates/larp-shader/src/emit/mod.rs
++++ b/crates/larp-shader/src/emit/mod.rs
+@@ -237,6 +237,33 @@ pub fn join_edges() -> bool {
+     *ON.get_or_init(|| windows_switch("LARP_JOIN_EDGES"))
+ }
+ 
++/// `LARP_LEGACY_MUL_ADD_ZERO`: opt-in switch (off by default) that emits `a * b + 0.0`
++/// instead of `select(a == 0 || b == 0, +0.0, a * b)` for legacy float products
++/// (`v_mul/mac/mad_legacy_f32`). Part of [`crate::SWITCHES`] so shader cache keys stay
++/// isolated from the strict default.
++pub fn legacy_mul_add_zero() -> bool {
++    #[cfg(test)]
++    if let Some(on) = TEST_LEGACY_MUL_ADD_ZERO.get() {
++        return on;
++    }
++    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
++    *ON.get_or_init(|| {
++        std::env::var("LARP_LEGACY_MUL_ADD_ZERO")
++            .ok()
++            .is_some_and(|v| matches!(v.trim().to_ascii_lowercase().as_str(), "1" | "on" | "true" | "yes"))
++    })
++}
++
++#[cfg(test)]
++thread_local! {
++    static TEST_LEGACY_MUL_ADD_ZERO: std::cell::Cell<Option<bool>> = const { std::cell::Cell::new(None) };
++}
++
++#[cfg(test)]
++pub(crate) fn set_test_legacy_mul_add_zero(on: Option<bool>) -> Option<bool> {
++    TEST_LEGACY_MUL_ADD_ZERO.replace(on)
++}
++
+ /// See [`set_mesh_emulation`].
+ pub fn mesh_emulation() -> bool {
+     if lower::mesh_fast_translation() { return true; }
+diff --git a/crates/larp-shader/src/lib.rs b/crates/larp-shader/src/lib.rs
+index f7e4460..34796c0 100644
+--- a/crates/larp-shader/src/lib.rs
++++ b/crates/larp-shader/src/lib.rs
+@@ -153,6 +153,7 @@ pub const SWITCHES: &[&str] = &[
+     "LARP_INTERP_HIGH_HALF",
+     "LARP_JOINED_TABLES",
+     "LARP_JOIN_EDGES",
++    "LARP_LEGACY_MUL_ADD_ZERO",
+     "LARP_LIGHTING_GATES",
+     "LARP_LOCAL_INPUTS",
+     "LARP_LOCAL_LANE_READS",
