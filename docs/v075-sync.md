@@ -31,7 +31,7 @@ cd vodka-legacy
 git init vodka-base
 git -C vodka-base fetch --no-tags https://github.com/skuza-oss/vodka.git 926b76cb0a931daeb6f8bf04cd99907f4ff2f1cf:refs/heads/vodka075
 python tools/prepare-vodka075.py --vodka vodka-base --out vodka-candidate --ledger candidate075.json
-python tools/verify-vodka071-source.py --source vodka-candidate --ledger candidate075.json --expected-tree 5b8797af2395ada500cfc6059fd26183bd66673d
+python tools/verify-vodka071-source.py --source vodka-candidate --ledger candidate075.json --expected-tree b61020bbe5d2c1b2bced05cb8955a0ecccf53bb1
 ```
 
 Compare against the validated 0.7.2 Legacy candidate `a6bac01` before switching hardware testing over. In particular, check the Issue #128 day/night and vehicle geometry, shader-cache warm and cold behavior, long driving, pressure and frame-time pacing. The branch contains source integration and a CI gate, not a tested public build.
@@ -76,3 +76,7 @@ Final candidate tree: `5b8797af2395ada500cfc6059fd26183bd66673d` (1368 tracked s
 - The packed fog/water coordinate UINT view transport from #1910 requires matching producer/consumer descriptors, host binding and cache serialization changes. It is not ported in this follow-up. The original terrain disappearance reported by Legacy #146/#153/#155/#159 and stock Vodka #2058/#2369/#2839 cannot yet be marked fixed. In particular, the sun guard was introduced after the initial 0.7.1 regression.
 
 Native CI includes the new exact compute guard, shoreline alias, XeSS budget and per-shader selection tests. Test the same beach/mud/forest and indoor scenes with 0.8.5, 0.8.7 and this 0.8.8 candidate, cold and warm cache; then compare `LARP_SHORE_MUL=0` on AMD at the same settings. Check 8 GB RDNA1 with XeSS FG off/on and record actual base FPS and DXGI budget. No public release was created; no local GPU playback is claimed.
+
+## Retirement diagnostics
+
+The [#105](https://github.com/cgz12345/vodka-legacy/issues/105) overlay produces tree `b61020bbe5d2c1b2bced05cb8955a0ecccf53bb1`. Report and Watchdog log the first blocked submission, queue, fence target and completion from the same check on a slow wait. Fatal wait errors keep the context; after device removal, completion is `unknown`. When the relay reads the removal sentinel, it logs the snapshot once after releasing the queue and before fatal diagnostics. Wait policy is unchanged.
