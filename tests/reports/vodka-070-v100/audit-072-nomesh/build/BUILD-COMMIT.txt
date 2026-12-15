@@ -1,0 +1,60 @@
+A/B NoMesh 根参数绑定消除 —— 构建与测试信息
+================================================
+
+时间：2026-12-15（Asia/Shanghai）
+GPU：Tesla V100-SXM2-16GB / 16384 MiB / 驱动 582.78 / 无功耗限制 / max SM 1530 MHz
+
+仓库：https://github.com/cgz12345/vodka-legacy
+
+A 组（优化前，3738e334fe83f985fa449611326ce645463deebd）
+  生成器：tools/prepare-vodka072.py（该提交版本，不含 mesh-recording-opt 补丁）
+  上游基础：skuza-oss/vodka eeb86aeed707beb080e1be68b2aec411ac8d9cbd（0.7.2）
+  源码树：7a92ef713ef1a1cd76cfab22a9f2e56e48b29374（1361 tracked files）
+  生成输出：D:\GTA6.CYBERLEEK\build\v070test\v072A
+  运行时：target/release/vodka.exe 31,529,984 B
+  sha256：E06A67041C80E307A7D1A3C6F246292F7DD5D1D6E2FE967D9EEEFF26D6ADCE75
+
+B 组（优化后，d774a2d9d666a75c67e9822c51d3ca4330e6570a）
+  生成器：tools/prepare-vodka072.py（含 mesh-recording-opt.patch.gz，sha256 d43a4ceb…）
+  源码树：65070d9cf7ba9f37d5cd71a2b8f752b469ff3ee2（1362 tracked files）
+  生成输出：D:\GTA6.CYBERLEEK\build\v070test\v072B
+  运行时：target/release/vodka.exe 31,531,520 B
+  sha256：604FE3DD91AE125E526058C56FB3B9D4C59E2F5091202C0122573519080B8950
+
+共同编译参数（两组完全一致）
+  cargo build --locked --release -p larp
+  RUSTFLAGS=-C target-cpu=x86-64-v3
+  CARGO_PROFILE_RELEASE_LTO=fat
+  CARGO_PROFILE_RELEASE_CODEGEN_UNITS=1
+  LARP_FFX_DIR=D:\GTA6.CYBERLEEK\build\ffx-sdk-v240
+  VODKA_BUILD_ID=3738e33-v072A / d774a2d-v072B
+  耗时：均 5m 28s（两组并行编译）
+
+部署（互不覆盖）
+  D:\GTA6.CYBERLEEK\build\v070test\deployA  <- 0.8.6 目录结构 + A 组 vodka.exe + A 组 shader-replace(95 dxil)
+  D:\GTA6.CYBERLEEK\build\v070test\deployB  <- 0.8.6 目录结构 + B 组 vodka.exe + B 组 shader-replace(95 dxil)
+
+统一测试条件
+  1280x720 windowed，FSR Quality，同一存档 7952987A，同一机位
+  LARP_COMPACT_VIEWS=0，FG 关闭，LARP_LAZY_PIPELINES=1，LARP_NO_HOLD=1
+  D3D12 Debug Layer / DRED 未启用
+  每组先跑 10 s 预热（着色器/管线缓存落盘），再三次 60 s 采样
+  正式采样 LARP_BENCH_CPU=0 / LARP_CARD_TIMES=0
+  模块分析另跑 LARP_BENCH_CPU=1 + LARP_CARD_TIMES=1（40 s）
+  GPU 利用率：nvidia-smi 5 s 间隔记录 bench/gpu-util-all.csv
+
+诊断（插桩）构建 —— 仅用于读取 mesh_emu 计数器与分阶段耗时，不参与帧率对比
+  cargo build --locked --profile diag -p larp --features diagnostics
+  RUSTFLAGS=-C target-cpu=x86-64-v3 / CARGO_PROFILE_DIAG_LTO=fat / CARGO_PROFILE_DIAG_CODEGEN_UNITS=1
+  耗时：均 7m 01s（两组并行编译）
+  A：target/diag/vodka.exe 40,261,632 B（无 prep_root_elided 字段，与 A 源码一致）
+  B：target/diag/vodka.exe 40,263,168 B（含 prep_root_elided / extra_root_elided）
+  插桩补丁（A/B 完全相同的一行，仅 diagnostics 构建生效）：
+    crates/larp-gpu/src/host.rs 的 #[cfg(feature = "diagnostics")] 报告块内新增
+    crate::mesh_emu::report(frames);
+    原因：上游 0.7.2 中 mesh_emu::report() 是死代码，没有任何 on_report 注册点，
+          因此诊断构建默认不输出 mesh_emu/frame 计数；该行只把已有计数器接到现有日志通道，
+          不改变任何采样/计数逻辑，A/B 对称。
+  帧率对比使用的 release 二进制是未插桩的原始构建（sha256 见上）。
+  运行后已把 deployA / deployB 的 vodka.exe 还原为 release 版本
+  （备份文件 vodka-release.exe 保留在两个部署目录中）。

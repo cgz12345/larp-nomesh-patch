@@ -1,0 +1,35 @@
+============================================================
+  Launching Vodka No-Mesh 0.7.1 Test
+  Game    : D:\GTA6.CYBERLEEK\GTA6.Xbox.v1.0.2.1-CYBERLEEK\game_scarlett_master.exe
+  Saves   : D:\GTA6.CYBERLEEK\build\v070test\deployA\data
+  Cache   : D:\GTA6.CYBERLEEK\build\v070test\deployA\cache
+  Log     : D:\GTA6.CYBERLEEK\build\v070test\deployA\logs\larp-20261215-035608.log
+  Shadows : 0 | Console: series-s | StreamBudget: auto
+  CardBudget: 14848 MB | PipelineWait: default
+  Keys    : F10=Settings, F9=FPS Overlay, F7=First-Person; Alt+Enter=Fullscreen
+============================================================
+build          Series X 1.0.2.1 (b99f876b74d4a77f03af5f878223b27bd647b5c35a79d5decd9f716504239e93)
+mapped at      0x7ffb4bf70000 (preferred 0x140000000)
+title          7952987A, storage D:\GTA6.CYBERLEEK\build\v070test\deployA\data\7952987A/storage (2048 MB)
+console        Xbox Series S
+title dll      xboxbvhbuilder.dll at 0x7ffc53df0000
+title dll      amd_fidelityfx_loader_xbox.dll at 0x7ffc7a6f0000
+title dll      libhttpclient.gdk.dll at 0x7ffc53cf0000
+title dll      bink2scarlett.dll at 0x7ffc799e0000
+bound          xboxbvhbuilder.dll: 9 hle, 48 host, 0 title, 0 missing
+bound          amd_fidelityfx_loader_xbox.dll: 4 hle, 18 host, 0 title, 0 missing
+bound          libhttpclient.gdk.dll: 27 hle, 171 host, 0 title, 0 missing
+bound          bink2scarlett.dll: 10 hle, 50 host, 0 title, 0 missing
+bound          game_scarlett_master.exe: 97 hle, 418 host, 72 title, 0 missing
+prompts        live auto (KBM / PlayStation / Xbox): hook placed
+settings       D:\GTA6.CYBERLEEK\build\v070test\deployA\data\7952987A\settings.ini: 5 of 120 options set: display_mode=windowed, upscaler=fsr, upscaler_mode=quality, frame_generation=off, frame_generator=fsr; fixed by the environment: resolution=1280x720 (LARP_RESOLUTION), display_mode=windowed (LARP_DISPLAY_MODE), frame_generation=off (LARP_FRAME_GENERATION)
+resolution     the title's output size this run: 1280x720 from LARP_RESOLUTION
+dlss           DLSS not there: NGX init refused (0xbad00001; core C:\Windows\System32\DriverStore\FileRepository\nvac.inf_amd64_e9dc1dc1bb7048b1\_nvngx.dll)
+dlss           FSR: FidelityFX loader D:\GTA6.CYBERLEEK\build\v070test\deployA\fsr\amd_fidelityfx_loader_dx12.dll; upscaler versions 3.1.6, 2.3.4; frame generation versions 3.1.6
+dlss           XeSS: XeSS 2.0.2 at D:\GTA6.CYBERLEEK\build\v070test\deployA\xess\libxess.dll
+dlss           frame generation by DLSS not there: slIsFeatureSupported result 6 - No supported GPU found. Check the selected GPU and driver
+dlss           frame generation by FSR available: at most 1 generated to each frame of the title (2x); versions 3.1.6
+dlss           frame generation by MVFG available: at most 3 generated to each frame of the title (4x)
+dlss           frame generation off at the start; changed in the layer's menu, made at the first present it is on for
+ui layout      output 1280x720; the title's UI plane as it came: on 1, 3840x2160
+settings       the title's first settings apply: ours put in: resolution 1280x720 (the title's 1920x1080)
