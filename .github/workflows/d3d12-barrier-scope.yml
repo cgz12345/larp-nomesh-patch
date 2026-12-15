@@ -379,21 +379,86 @@ jobs:
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           cargo test --locked -p larp-shader --test sources_completeness
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-      - name: Check unified patch against pinned upstream
+      - name: Verify LARP patch replay and pinned recovered baseline
         if: always()
-        shell: pwsh
+        shell: bash
         run: |
-          git init upstream
-          git -C upstream remote add origin https://github.com/larpcity/larp.git
-          git -C upstream fetch --depth=1 origin f2d29fea48a920b608c2e750d25ebfe06e0288c2
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          git -C upstream checkout --detach FETCH_HEAD
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          $patches = @(Get-Content patches/series.txt | ForEach-Object { "patches/$_" })
-          .\apply.ps1 -RepoDir upstream -CheckOnly
-          .\apply.ps1 -RepoDir upstream
-          $paths = Get-Content $patches | Where-Object { $_ -match '^\+\+\+ b/' } | ForEach-Object { $_.Substring(6) } | Sort-Object -Unique
-          foreach ($path in $paths) {
-            git diff --no-index --ignore-cr-at-eol -- "upstream/$path" "larp/$path"
-            if ($LASTEXITCODE -ne 0) { throw "Experimental patch differs from vendored source: $path" }
-          }
+          python - <<'PY'
+          import hashlib, io, os, pathlib, subprocess, tempfile, zipfile
+          
+          PINNED_COMMIT = "f2d29fea48a920b608c2e750d25ebfe06e0288c2"
+          RECOVERED_BASE = "a76c4a2d01a223ae2c7d74eec834a9ee010ed9e6e5d2546f3f42afdd34c606d6"
+          
+          def archive(ref, destination, cwd=None):
+              data = subprocess.check_output(["git", "archive", "--format=zip", ref], cwd=cwd)
+              with zipfile.ZipFile(io.BytesIO(data)) as z:
+                  z.extractall(destination)
+          
+          def manifest(root):
+              return {
+                  p.relative_to(root).as_posix(): hashlib.sha256(p.read_bytes()).digest()
+                  for p in root.rglob("*") if p.is_file()
+              }
+          
+          def digest(files):
+              return hashlib.sha256(b"".join(k.encode() + b"\0" + files[k] for k in sorted(files))).hexdigest()
+          
+          def apply(patches, root, reverse=False):
+              for patch in reversed(patches) if reverse else patches:
+                  args = ["git", "-c", "core.autocrlf=false", "apply", "--whitespace=nowarn"]
+                  if reverse:
+                      args.append("--reverse")
+                  subprocess.run(args + ["--check", str(patch)], cwd=root, check=True)
+                  subprocess.run(args + [str(patch)], cwd=root, check=True)
+          
+          with tempfile.TemporaryDirectory(prefix="larp-patch-check-") as tmp:
+              temp = pathlib.Path(tmp)
+              source = temp / "vendored"
+              series = temp / "patches"
+              source.mkdir()
+              series.mkdir()
+              archive("HEAD:larp", source)
+              archive("HEAD:patches", series)
+              patches = [
+                  series / name.strip()
+                  for name in (series / "series.txt").read_text(encoding="utf-8").splitlines()
+                  if name.strip() and not name.lstrip().startswith("#")
+              ]
+              assert patches and len(set(patches)) == len(patches)
+              before = manifest(source)
+              apply(patches, source, reverse=True)
+              actual = digest(manifest(source))
+              assert actual == RECOVERED_BASE, f"Recovered historical baseline mismatch: {actual}"
+              apply(patches, source)
+              assert manifest(source) == before, "Replayed series differs from the complete vendored source"
+              print(f"Verified {len(patches)} patches in both directions against pinned recovered baseline and complete vendored source.")
+          
+              upstream = temp / "upstream"
+              upstream.mkdir()
+              subprocess.run(["git", "init", str(upstream)], check=True)
+              env = dict(os.environ, GIT_TERMINAL_PROMPT="0", GCM_INTERACTIVE="Never")
+              fetched = subprocess.run(
+                  ["git", "-c", "credential.helper=", "-C", str(upstream), "fetch", "--depth=1",
+                   "https://github.com/larpcity/larp.git", PINNED_COMMIT],
+                  env=env, timeout=90
+              )
+              if fetched.returncode:
+                  print("::warning::Original LARP repository is unavailable; independent upstream replay was not performed. The pinned recovered-baseline and full round-trip checks passed.")
+              else:
+                  actual_commit = subprocess.check_output(["git", "rev-parse", "FETCH_HEAD"], cwd=upstream, text=True).strip()
+                  assert actual_commit == PINNED_COMMIT
+                  independent = temp / "independent"
+                  independent.mkdir()
+                  archive("FETCH_HEAD", independent, cwd=upstream)
+                  apply(patches, independent)
+                  actual_files = manifest(independent)
+                  touched = set()
+                  for patch in patches:
+                      for line in patch.read_bytes().splitlines():
+                          if line.startswith(b"diff --git "):
+                              _, _, old, new = line.split()
+                              touched.update((old[2:].decode(), new[2:].decode()))
+                  for path in sorted(touched):
+                      assert actual_files.get(path) == before.get(path), f"Independent upstream replay differs: {path}"
+                  print(f"Independent replay from fixed upstream commit {PINNED_COMMIT} passed.")
+          PY
