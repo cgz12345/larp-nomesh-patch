@@ -1,0 +1,109 @@
+name: Publish verified Legacy v0.8.7 candidate
+on:
+  push:
+    branches: [publish-v087-a6bac01]
+    paths: ['.github/workflows/publish-v087-a6bac01.yml']
+permissions:
+  contents: write
+  actions: read
+concurrency:
+  group: legacy-v087-publish
+  cancel-in-progress: false
+jobs:
+  publish:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    env:
+      GH_TOKEN: ${{ github.token }}
+      TARGET: a6bac01298f471f584032acf21d64d14b9f74701
+      RUN_ID: '49552562311'
+      ARTIFACT_ID: '16886279010'
+      ARTIFACT_NAME: vodka-nomesh-v0.8.7-candidate-win64
+      SOURCE_TREE: 8db72912c17bb12d4bc05696463120996224b439
+      BUILD_ID: a6bac01298f4-20261215133525
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Verify exact successful candidate and immutable artifact
+        run: |
+          set -euo pipefail
+          gh api "repos/$GITHUB_REPOSITORY/actions/runs/$RUN_ID" > run.json
+          gh api "repos/$GITHUB_REPOSITORY/actions/artifacts/$ARTIFACT_ID" > artifact.json
+          python - <<'PY'
+          import json, os
+          run = json.load(open("run.json"))
+          artifact = json.load(open("artifact.json"))
+          assert run["id"] == int(os.environ["RUN_ID"])
+          assert run["head_sha"] == os.environ["TARGET"]
+          assert run["head_branch"] == "perf-comprehensive-dev"
+          assert run["status"] == "completed" and run["conclusion"] == "success"
+          assert artifact["id"] == int(os.environ["ARTIFACT_ID"])
+          assert artifact["name"] == os.environ["ARTIFACT_NAME"]
+          assert not artifact["expired"]
+          assert artifact["digest"] == "sha256:2fd2be713efda5327417d8b5195b7db08d74a633f21a2febccfb64778b9ba977"
+          assert artifact["workflow_run"]["id"] == run["id"]
+          assert artifact["workflow_run"]["head_sha"] == os.environ["TARGET"]
+          PY
+          gh run download "$RUN_ID" --repo "$GITHUB_REPOSITORY" --name "$ARTIFACT_NAME" --dir dist
+      - name: Verify untouched ZIP and build identity
+        run: |
+          set -euo pipefail
+          python - <<'PY'
+          import hashlib, json, os, pathlib, re, zipfile
+          p = pathlib.Path("dist")
+          name = "vodka-nomesh-v0.8.7-win64.zip"
+          assert {x.name for x in p.iterdir()} == {name, "SHA256SUMS.txt"}
+          expected = (p / "SHA256SUMS.txt").read_text().strip()
+          match = re.fullmatch(r"([0-9a-f]{64})  " + re.escape(name), expected)
+          assert match
+          with (p / name).open("rb") as f:
+              assert hashlib.file_digest(f, "sha256").hexdigest() == match.group(1)
+          with zipfile.ZipFile(p / name) as z:
+              assert z.testzip() is None
+              def read(n):
+                  return z.read(n).decode("utf-8-sig").strip()
+              assert read("BUILD-COMMIT.txt") == os.environ["TARGET"]
+              assert read("BUILD-ID.txt") == os.environ["BUILD_ID"]
+              assert read("VERSION.txt") == "0.8.7-vodka"
+              ledger = json.loads(read("SOURCE-LEDGER.json"))
+              assert ledger["source_tree"] == os.environ["SOURCE_TREE"]
+              assert ledger["vodka_commit"] == "eeb86aeed707beb080e1be68b2aec411ac8d9cbd"
+              assert ledger["release_version"] == "0.8.7"
+              assert ledger["candidate"] is True and ledger["production_ready"] is False
+              expected_id = os.environ["BUILD_ID"].encode()
+              for n in ("vodka.exe", "vodka-launcher.exe"):
+                  ids = set(re.findall(rb"VODKA-BUILD-ID:([0-9a-f]{12}-\d{14});", z.read(n)))
+                  assert ids == {expected_id}, (n, ids)
+              required = ("D3D12/D3D12Core.dll", "xess/libxess.dll", "xess/libxess_fg.dll", "fsr/amd_fidelityfx_loader_dx12.dll", "fsr/amd_fidelityfx_framegeneration_dx12.dll", "SDL3.dll")
+              assert all(n in z.namelist() for n in required)
+          print("Verified exact tested candidate ZIP:", match.group(1))
+          PY
+      - name: Publish only the verified pre-release
+        run: |
+          set -euo pipefail
+          test "$GITHUB_REF" = refs/heads/publish-v087-a6bac01
+          test "$GITHUB_REPOSITORY" = cgz12345/vodka-legacy
+          for endpoint in "releases/tags/v0.8.7" "git/ref/tags/v0.8.7"; do
+            if gh api "repos/$GITHUB_REPOSITORY/$endpoint" > /tmp/ref-result 2>/tmp/ref-error; then
+              echo "Release or tag already exists; refusing overwrite"
+              exit 1
+            fi
+            grep -q 'HTTP 404' /tmp/ref-error || { cat /tmp/ref-error; exit 1; }
+          done
+          if gh release view v0.8.7 --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            echo 'Existing release or draft; refusing overwrite'
+            exit 1
+          fi
+          gh release create v0.8.7 dist/vodka-nomesh-v0.8.7-win64.zip dist/SHA256SUMS.txt --repo "$GITHUB_REPOSITORY" --target "$TARGET" --title 'Vodka Legacy v0.8.7 — Vodka 0.7.2 integration' --notes-file docs/releases/v0.8.7.md --prerelease --draft
+          gh release view v0.8.7 --repo "$GITHUB_REPOSITORY" --json tagName,targetCommitish,isDraft,isPrerelease,assets > draft.json
+          python - <<'PY'
+          import json, os, pathlib
+          r = json.load(open("draft.json"))
+          assert r["tagName"] == "v0.8.7" and r["targetCommitish"] == os.environ["TARGET"]
+          assert r["isDraft"] and r["isPrerelease"]
+          assert {a["name"]: a["size"] for a in r["assets"]} == {p.name: p.stat().st_size for p in pathlib.Path("dist").iterdir()}
+          PY
+          gh release edit v0.8.7 --repo "$GITHUB_REPOSITORY" --draft=false
+          gh release view v0.8.7 --repo "$GITHUB_REPOSITORY" --json tagName,targetCommitish,isDraft,isPrerelease,url,assets
+          test "$(gh api "repos/$GITHUB_REPOSITORY/git/ref/tags/v0.8.7" --jq .object.sha)" = "$TARGET"
