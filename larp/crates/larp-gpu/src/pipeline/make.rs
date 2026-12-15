@@ -1732,6 +1732,12 @@ fn progress() {
                     if preload_asked(std::env::var("LARP_PRELOAD").ok().as_deref()) {
                         preload_done(made);
                     }
+                    if let Some(result) = super::manifest::flush() {
+                        match result {
+                            Ok(entries) => tracing::info!(entries, "pipeline warm manifest: saved after the warm pass"),
+                            Err(e) => tracing::warn!(error = %e, "pipeline warm manifest: not saved after the warm pass"),
+                        }
+                    }
                 }
                 if !HOLD.load(Ordering::Relaxed) {
                     batch_from = FINISHED.load(Ordering::Relaxed);

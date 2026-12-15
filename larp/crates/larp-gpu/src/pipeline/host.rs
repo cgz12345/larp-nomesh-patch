@@ -5,6 +5,7 @@
 //! user data, root views for the title's root views, static samplers for
 //! the immediate samplers, and directly indexed heaps.
 
+use std::borrow::Cow;
 use std::collections::HashMap;
 use std::ffi::{CStr, CString};
 use std::sync::{Arc, LazyLock, OnceLock, RwLock};
@@ -159,6 +160,102 @@ fn host_blend(blend: &D3D12_BLEND_DESC, targets: &D3D12_RT_FORMAT_ARRAY) -> D3D1
         }
     }
     host
+}
+
+fn conservative_supported(device: &ID3D12Device) -> Option<bool> {
+    let mut options = D3D12_FEATURE_DATA_D3D12_OPTIONS::default();
+    unsafe { device.CheckFeatureSupport(D3D12_FEATURE_D3D12_OPTIONS, (&raw mut options).cast(), std::mem::size_of_val(&options) as u32) }
+        .ok().map(|()| options.ConservativeRasterizationTier != D3D12_CONSERVATIVE_RASTERIZATION_TIER_NOT_SUPPORTED)
+}
+
+fn amd_aniso_point_mip_supported(device: &ID3D12Device) -> bool {
+    static SUPPORTED: OnceLock<bool> = OnceLock::new();
+    *SUPPORTED.get_or_init(|| {
+        let mut options = D3D12_FEATURE_DATA_D3D12_OPTIONS19::default();
+        if unsafe { device.CheckFeatureSupport(D3D12_FEATURE_D3D12_OPTIONS19, (&raw mut options).cast(), std::mem::size_of_val(&options) as u32) }.is_ok() {
+            options.AnisoFilterWithPointMipSupported.as_bool()
+        } else {
+            conservative_supported(device) != Some(false)
+        }
+    })
+}
+
+fn sanitize_sampler_filter(filter: u32, supported: bool) -> u32 {
+    if !supported && (filter & !0x180) == 0x54 { filter | 1 } else { filter }
+}
+
+fn sanitize_rasterizer_for(g: &GraphicsState, conservative_ok: bool) -> (D3D12_RASTERIZER_DESC, bool, bool) {
+    let mut r = g.rasterizer;
+    let cr = !conservative_ok && r.ConservativeRaster != D3D12_CONSERVATIVE_RASTERIZATION_MODE_OFF;
+    let fs = r.ForcedSampleCount != 0 && (g.depth.DepthEnable.as_bool() || g.depth.StencilEnable.as_bool()
+        || g.depth_format != DXGI_FORMAT_UNKNOWN || g.depth_bounds || g.samples.Count != 1);
+    if cr { r.ConservativeRaster = D3D12_CONSERVATIVE_RASTERIZATION_MODE_OFF; }
+    if fs { r.ForcedSampleCount = 0; }
+    (r, cr, fs)
+}
+
+fn clear_unsupported_blend(mut blend: D3D12_BLEND_DESC, targets: &D3D12_RT_FORMAT_ARRAY, blendable: &[bool; 8]) -> (D3D12_BLEND_DESC, u8) {
+    let count = (targets.NumRenderTargets as usize).min(8);
+    let per_target = blend.IndependentBlendEnable.as_bool();
+    let mut mask = 0u8;
+    for i in 0..count {
+        if !blendable[i] && blend.RenderTarget[if per_target { i } else { 0 }].BlendEnable.as_bool() {
+            mask |= 1 << i;
+        }
+    }
+    if mask != 0 {
+        if !per_target && count > 1 {
+            blend.IndependentBlendEnable = true.into();
+            blend.RenderTarget = [blend.RenderTarget[0]; 8];
+        }
+        for i in 0..count {
+            if mask & (1 << i) != 0 { blend.RenderTarget[i].BlendEnable = false.into(); }
+        }
+    }
+    (blend, mask)
+}
+
+struct CompatibleGraphics {
+    raster: D3D12_RASTERIZER_DESC,
+    blend: D3D12_BLEND_DESC,
+    cr: bool,
+    fs: bool,
+    mask: u8,
+}
+
+impl CompatibleGraphics {
+    fn new(device: &ID3D12Device, g: &GraphicsState, shaders: &[Arc<Shader>]) -> Self {
+        let conservative_ok = g.rasterizer.ConservativeRaster == D3D12_CONSERVATIVE_RASTERIZATION_MODE_OFF
+            || conservative_supported(device) != Some(false);
+        let (raster, cr, fs) = sanitize_rasterizer_for(g, conservative_ok);
+        let blend = host_blend(&g.blend, &g.targets);
+        let mut blendable = [true; 8];
+        for (i, supported) in blendable.iter_mut().enumerate().take((g.targets.NumRenderTargets as usize).min(8)) {
+            let fmt = g.targets.RTFormats[i];
+            let index = if blend.IndependentBlendEnable.as_bool() { i } else { 0 };
+            if fmt == DXGI_FORMAT_UNKNOWN || !blend.RenderTarget[index].BlendEnable.as_bool() { continue; }
+            let mut support = D3D12_FEATURE_DATA_FORMAT_SUPPORT { Format: fmt, ..Default::default() };
+            if unsafe { device.CheckFeatureSupport(D3D12_FEATURE_FORMAT_SUPPORT, (&raw mut support).cast(), std::mem::size_of_val(&support) as u32) }.is_ok() {
+                *supported = support.Support1.0 & D3D12_FORMAT_SUPPORT1_BLENDABLE.0 != 0;
+            }
+        }
+        let (blend, mask) = clear_unsupported_blend(blend, &g.targets, &blendable);
+        if cr || fs || mask != 0 {
+            static LOGGED: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+            if LOGGED.fetch_add(1, std::sync::atomic::Ordering::Relaxed) < 24 {
+                tracing::warn!(?shaders, cr, fs, mask, "sanitized unsupported graphics PSO state");
+            }
+        }
+        Self { raster, blend, cr, fs, mask }
+    }
+
+    fn cache_key<'a>(&self, state: &'a str, mesh_depth_bounds: bool) -> Cow<'a, str> {
+        if self.cr || self.fs || self.mask != 0 || mesh_depth_bounds {
+            Cow::Owned(format!("{state} [legacy-pso cr={} fs={} blend={:02x} mesh-db={mesh_depth_bounds}]", self.cr, self.fs, self.mask))
+        } else {
+            Cow::Borrowed(state)
+        }
+    }
 }
 
 impl GraphicsState {
@@ -764,6 +861,7 @@ impl HostPipeline {
             translation(s, quad)?;
         }
         let host = host()?;
+        let aniso_point_mip_ok = !host.is_amd() || amd_aniso_point_mip_supported(&host.device);
 
         // Emulated mesh pipeline path: split into a compute pipeline (MS -> CS_6_6
         // writing packed vertices/primitives to `u0, space 3`) and a plain graphics
@@ -777,6 +875,9 @@ impl HostPipeline {
             };
             let sample_mask = if quad { u32::MAX } else { g.sample_mask };
             let state = if quad { format!("{} quad mask", g.describe()) } else { g.describe() };
+            let graphics_compat = CompatibleGraphics::new(&host.device, g, shaders);
+            let emulated_depth_bounds = g.depth_bounds && host.depth_bounds();
+            let state = graphics_compat.cache_key(&state, emulated_depth_bounds).into_owned();
 
             // Helper to append one stage's root parameters and static samplers.
             let push_stage = |shader: &Arc<Shader>,
@@ -873,7 +974,7 @@ impl HostPipeline {
                 }
                 for (n, s) in t.static_samplers.iter().enumerate() {
                     samplers.push(D3D12_STATIC_SAMPLER_DESC {
-                        Filter: D3D12_FILTER(s.filter as i32),
+                        Filter: D3D12_FILTER(sanitize_sampler_filter(s.filter, aniso_point_mip_ok) as i32),
                         AddressU: D3D12_TEXTURE_ADDRESS_MODE(s.address[0] as i32),
                         AddressV: D3D12_TEXTURE_ADDRESS_MODE(s.address[1] as i32),
                         AddressW: D3D12_TEXTURE_ADDRESS_MODE(s.address[2] as i32),
@@ -1084,9 +1185,9 @@ impl HostPipeline {
                 PS: ps_code,
                 ..Default::default()
             };
-            gfx_desc.BlendState = host_blend(&g.blend, &g.targets);
+            gfx_desc.BlendState = graphics_compat.blend;
             gfx_desc.SampleMask = sample_mask;
-            gfx_desc.RasterizerState = g.rasterizer;
+            gfx_desc.RasterizerState = graphics_compat.raster;
             gfx_desc.DepthStencilState = g.depth;
             gfx_desc.IBStripCutValue = D3D12_INDEX_BUFFER_STRIP_CUT_VALUE_DISABLED;
             gfx_desc.PrimitiveTopologyType = D3D12_PRIMITIVE_TOPOLOGY_TYPE_TRIANGLE;
@@ -1100,9 +1201,7 @@ impl HostPipeline {
                 &[&unpack_vs, ps_dxil.unwrap_or(&[])],
                 &state,
             );
-            let gfx_pso = match super::blobs::pipeline(&gfx_name, "mesh-emu-gfx", |cached| unsafe {
-                host.device.CreateGraphicsPipelineState(&*with_cached(&gfx_desc, cached, |d, c| d.CachedPSO = c))
-            }) {
+            let gfx_pso = match create_emulated_graphics(&host.device, &gfx_root, &gfx_desc, g, emulated_depth_bounds, &gfx_name, "mesh-emu-gfx") {
                 Ok(pso) => pso,
                 Err(e) => {
                     if e.code() != windows::Win32::Foundation::E_ABORT {
@@ -1128,9 +1227,7 @@ impl HostPipeline {
                 let packed_cs = create_cs(&cs.dxil).ok()?;
                 gfx_desc.VS = D3D12_SHADER_BYTECODE { pShaderBytecode: vs.as_ptr().cast(), BytecodeLength: vs.len() };
                 let name = super::blobs::name("mesh-emu-depth-packed-gfx", &gfx_root_blob, &[&vs], &state);
-                let result = super::blobs::pipeline(&name, "mesh-emu-depth-packed-gfx", |cached| unsafe {
-                    host.device.CreateGraphicsPipelineState(&*with_cached(&gfx_desc, cached, |d, c| d.CachedPSO = c))
-                });
+                let result = create_emulated_graphics(&host.device, &gfx_root, &gfx_desc, g, emulated_depth_bounds, &name, "mesh-emu-depth-packed-gfx");
                 gfx_desc.VS = vs_code;
                 let packed_gfx = result.ok()?;
                 tracing::info!(?shaders, original_group_bytes = emu_meta.group_bytes(), packed_group_bytes = layout.group_bytes(), "mesh depth packing enabled for pipeline");
@@ -1157,9 +1254,7 @@ impl HostPipeline {
                     BytecodeLength: vs.len(),
                 };
                 let name = super::blobs::name("mesh-emu-indexed-gfx", &gfx_root_blob, &[&vs, ps_dxil.unwrap_or(&[])], &state);
-                let pso = super::blobs::pipeline(&name, "mesh-emu-indexed-gfx", |cached| unsafe {
-                    host.device.CreateGraphicsPipelineState(&*with_cached(&gfx_desc, cached, |d, c| d.CachedPSO = c))
-                });
+                let pso = create_emulated_graphics(&host.device, &gfx_root, &gfx_desc, g, emulated_depth_bounds, &name, "mesh-emu-indexed-gfx");
                 gfx_desc.VS = vs_code;
                 let pso = pso.ok()?;
                 tracing::info!(shader = %ms_shader.hash, "mesh indexed unpack accepted");
@@ -1316,9 +1411,9 @@ impl HostPipeline {
                         pShaderBytecode: gs.as_ptr().cast(),
                         BytecodeLength: gs.len(),
                     }),
-                    BlendState: host_blend(&g.blend, &g.targets),
+                    BlendState: graphics_compat.blend,
                     SampleMask: sample_mask,
-                    RasterizerState: g.rasterizer,
+                    RasterizerState: graphics_compat.raster,
                     DepthStencilState: g.depth,
                     IBStripCutValue: D3D12_INDEX_BUFFER_STRIP_CUT_VALUE_DISABLED,
                     PrimitiveTopologyType: D3D12_PRIMITIVE_TOPOLOGY_TYPE_TRIANGLE,
@@ -1329,9 +1424,7 @@ impl HostPipeline {
                     ..Default::default()
                 };
                 let name = super::blobs::name("mesh-fast-gfx", &gfx_blob, &[&vs.dxil, ps_dxil.unwrap_or(&[]), guard_gs.as_deref().unwrap_or(&[])], &state);
-                let gfx_pso = super::blobs::pipeline(&name, "mesh-fast-gfx", |cached| unsafe {
-                    host.device.CreateGraphicsPipelineState(&*with_cached(&gfx_desc, cached, |d, c| d.CachedPSO = c))
-                }).ok()?;
+                let gfx_pso = create_emulated_graphics(&host.device, &gfx_root, &gfx_desc, g, emulated_depth_bounds, &name, "mesh-fast-gfx").ok()?;
                 tracing::info!(shader = %ms_shader.hash, indexed, indices_only, guarded = guard_positions, "mesh fast pipeline accepted");
                 Some(FastMeshPipeline {
                     cs_pso, cs_root, cs_ib_param, gfx_pso, gfx_root,
@@ -1495,7 +1588,7 @@ impl HostPipeline {
             places.extend(super::samplers::places(&host.device, &t.static_samplers));
             for (n, s) in t.static_samplers.iter().enumerate() {
                 samplers.push(D3D12_STATIC_SAMPLER_DESC {
-                    Filter: D3D12_FILTER(s.filter as i32),
+                    Filter: D3D12_FILTER(sanitize_sampler_filter(s.filter, aniso_point_mip_ok) as i32),
                     AddressU: D3D12_TEXTURE_ADDRESS_MODE(s.address[0] as i32),
                     AddressV: D3D12_TEXTURE_ADDRESS_MODE(s.address[1] as i32),
                     AddressW: D3D12_TEXTURE_ADDRESS_MODE(s.address[2] as i32),
@@ -1603,13 +1696,15 @@ impl HostPipeline {
         // The variant's sample mask: all enabled, the quad mask in its place.
         let sample_mask = if quad { u32::MAX } else { g.sample_mask };
         let state = if quad { format!("{} quad mask", g.describe()) } else { g.describe() };
+        let graphics_compat = CompatibleGraphics::new(&host.device, g, shaders);
+        let state = graphics_compat.cache_key(&state, false).into_owned();
         if mesh.is_some() {
             // "triangles": the stream names its topology (`mesh_pipeline`).
             let name = super::blobs::name("mesh triangles", &root_blob, &[dxil(0), dxil(1)], &state);
             // Before the host compiles it: a crash in the driver's compiler
             // leaves this line without the "made" line after it.
             tracing::trace!(?shaders, "host pipeline: creating");
-            let pso = match mesh_pipeline(&host.device, &root, code(0), code(1), g, sample_mask, depth_bounds, &name) {
+            let pso = match mesh_pipeline(&host.device, &root, code(0), code(1), g, &graphics_compat, sample_mask, depth_bounds, &name) {
                 Ok(pso) => pso,
                 // Its blob is on disk: not made now (`super::blobs::unless_on_disk`).
                 Err(_) if super::blobs::passed_over() => return None,
@@ -1682,9 +1777,9 @@ impl HostPipeline {
                     BytecodeLength: gs.len(),
                 }
             }),
-            BlendState: host_blend(&g.blend, &g.targets),
+            BlendState: graphics_compat.blend,
             SampleMask: sample_mask,
-            RasterizerState: g.rasterizer,
+            RasterizerState: graphics_compat.raster,
             DepthStencilState: g.depth,
             InputLayout: D3D12_INPUT_LAYOUT_DESC {
                 pInputElementDescs: g.inputs.as_ptr(),
@@ -1909,6 +2004,23 @@ fn device2(device: &ID3D12Device) -> Option<&'static ID3D12Device2> {
     if *saved == raw { device2.as_ref().map(|d| &d.0) } else { None }
 }
 
+fn create_emulated_graphics(
+    device: &ID3D12Device,
+    root: &ID3D12RootSignature,
+    desc: &D3D12_GRAPHICS_PIPELINE_STATE_DESC,
+    state: &GraphicsState,
+    depth_bounds: bool,
+    name: &str,
+    kind: &'static str,
+) -> windows::core::Result<ID3D12PipelineState> {
+    if depth_bounds {
+        return graphics_depth_bounds_pipeline(device, root, desc, state.depth1(), name);
+    }
+    super::blobs::pipeline(name, kind, |cached| unsafe {
+        device.CreateGraphicsPipelineState(&*with_cached(desc, cached, |d, c| d.CachedPSO = c))
+    })
+}
+
 /// A graphics pipeline enabling the depth bounds test: `D3D12_GRAPHICS_PIPELINE_STATE_DESC`
 /// has no field for `DepthBoundsTestEnable`, so it is created and loaded as a
 /// pipeline-state stream with `DEPTH_STENCIL1`.
@@ -1985,6 +2097,7 @@ fn mesh_pipeline(
     ms: D3D12_SHADER_BYTECODE,
     ps: D3D12_SHADER_BYTECODE,
     g: &GraphicsState,
+    graphics_compat: &CompatibleGraphics,
     sample_mask: u32,
     depth_bounds: bool,
     name: &str,
@@ -2009,9 +2122,9 @@ fn mesh_pipeline(
             root: Sub(D3D12_PIPELINE_STATE_SUBOBJECT_TYPE_ROOT_SIGNATURE, root.as_raw()),
             ms: Sub(D3D12_PIPELINE_STATE_SUBOBJECT_TYPE_MS, ms),
             ps: Sub(D3D12_PIPELINE_STATE_SUBOBJECT_TYPE_PS, ps),
-            blend: Sub(D3D12_PIPELINE_STATE_SUBOBJECT_TYPE_BLEND, host_blend(&g.blend, &g.targets)),
+            blend: Sub(D3D12_PIPELINE_STATE_SUBOBJECT_TYPE_BLEND, graphics_compat.blend),
             mask: Sub(D3D12_PIPELINE_STATE_SUBOBJECT_TYPE_SAMPLE_MASK, sample_mask),
-            raster: Sub(D3D12_PIPELINE_STATE_SUBOBJECT_TYPE_RASTERIZER, g.rasterizer),
+            raster: Sub(D3D12_PIPELINE_STATE_SUBOBJECT_TYPE_RASTERIZER, graphics_compat.raster),
             depth,
             targets: Sub(D3D12_PIPELINE_STATE_SUBOBJECT_TYPE_RENDER_TARGET_FORMATS, g.targets),
             dsv: Sub(D3D12_PIPELINE_STATE_SUBOBJECT_TYPE_DEPTH_STENCIL_FORMAT, g.depth_format),
@@ -2028,9 +2141,9 @@ fn mesh_pipeline(
             root: Sub(D3D12_PIPELINE_STATE_SUBOBJECT_TYPE_ROOT_SIGNATURE, root.as_raw()),
             ms: Sub(D3D12_PIPELINE_STATE_SUBOBJECT_TYPE_MS, ms),
             ps: Sub(D3D12_PIPELINE_STATE_SUBOBJECT_TYPE_PS, ps),
-            blend: Sub(D3D12_PIPELINE_STATE_SUBOBJECT_TYPE_BLEND, host_blend(&g.blend, &g.targets)),
+            blend: Sub(D3D12_PIPELINE_STATE_SUBOBJECT_TYPE_BLEND, graphics_compat.blend),
             mask: Sub(D3D12_PIPELINE_STATE_SUBOBJECT_TYPE_SAMPLE_MASK, sample_mask),
-            raster: Sub(D3D12_PIPELINE_STATE_SUBOBJECT_TYPE_RASTERIZER, g.rasterizer),
+            raster: Sub(D3D12_PIPELINE_STATE_SUBOBJECT_TYPE_RASTERIZER, graphics_compat.raster),
             depth: Sub(D3D12_PIPELINE_STATE_SUBOBJECT_TYPE_DEPTH_STENCIL1, g.depth1()),
             targets: Sub(D3D12_PIPELINE_STATE_SUBOBJECT_TYPE_RENDER_TARGET_FORMATS, g.targets),
             dsv: Sub(D3D12_PIPELINE_STATE_SUBOBJECT_TYPE_DEPTH_STENCIL_FORMAT, g.depth_format),

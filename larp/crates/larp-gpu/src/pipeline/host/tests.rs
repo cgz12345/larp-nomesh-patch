@@ -2,7 +2,10 @@ use std::cell::{Cell, RefCell};
 
 use windows::Win32::Foundation::{E_ABORT, E_INVALIDARG};
 
-use super::{Fallback, GraphicsState, with_rect_fallback};
+use super::{CompatibleGraphics, Fallback, GraphicsState, clear_unsupported_blend, sanitize_rasterizer_for, sanitize_sampler_filter, with_rect_fallback};
+use std::borrow::Cow;
+use windows::Win32::Graphics::Direct3D12::*;
+use windows::Win32::Graphics::Dxgi::Common::*;
 
 /// A state with one input element per record: `[semantic_index, format,
 /// input_slot, aligned_byte_offset, input_slot_class, instance_data_step_rate]`.
@@ -137,4 +140,65 @@ fn without_a_geometry_stage_a_refusal_is_not_retried() {
     assert_eq!(retries, 0);
     let (made, ..) = run(false, &[Outcome::PassedOver]);
     assert!(matches!(made, Fallback::PassedOver), "{made:?}");
+}
+
+
+#[test]
+fn polaris_preserves_legal_forced_samples_and_supported_conservative_raster() {
+    let mut g = GraphicsState::default();
+    g.depth.DepthEnable = false.into();
+    g.targets.NumRenderTargets = 1;
+    g.targets.RTFormats[0] = DXGI_FORMAT_R8G8B8A8_UNORM;
+    g.rasterizer.ForcedSampleCount = 4;
+    g.rasterizer.ConservativeRaster = D3D12_CONSERVATIVE_RASTERIZATION_MODE_ON;
+    let (r, cr, fs) = sanitize_rasterizer_for(&g, true);
+    assert_eq!(r, g.rasterizer);
+    assert!(!cr && !fs);
+    let (r, cr, fs) = sanitize_rasterizer_for(&g, false);
+    assert!(cr && !fs);
+    assert_eq!(r.ForcedSampleCount, 4);
+    g.depth.DepthEnable = true.into();
+    assert!(sanitize_rasterizer_for(&g, true).2);
+    g.depth.DepthEnable = false.into();
+    g.samples.Count = 4;
+    assert!(sanitize_rasterizer_for(&g, true).2);
+    g.samples.Count = 1;
+    g.depth_format = DXGI_FORMAT_D32_FLOAT;
+    assert!(sanitize_rasterizer_for(&g, true).2);
+}
+
+#[test]
+fn polaris_blend_fallback_preserves_other_targets_and_cache_identity() {
+    let mut g = GraphicsState::default();
+    g.targets.NumRenderTargets = 3;
+    g.blend.RenderTarget[0].BlendEnable = true.into();
+    g.blend.RenderTarget[0].DestBlend = D3D12_BLEND_INV_SRC_ALPHA;
+    let mut supported = [true; 8];
+    supported[1] = false;
+    let (blend, mask) = clear_unsupported_blend(g.blend, &g.targets, &supported);
+    assert_eq!(mask, 2);
+    assert!(blend.IndependentBlendEnable.as_bool());
+    assert_eq!(blend.RenderTarget[0], g.blend.RenderTarget[0]);
+    assert!(!blend.RenderTarget[1].BlendEnable.as_bool());
+    assert_eq!(blend.RenderTarget[2], g.blend.RenderTarget[0]);
+    let mut c = CompatibleGraphics { raster: g.rasterizer, blend, cr: false, fs: false, mask };
+    let a = c.cache_key("original", false).into_owned();
+    c.mask = 4;
+    assert_ne!(a, c.cache_key("original", false));
+    c.mask = 0;
+    assert!(matches!(c.cache_key("original", false), Cow::Borrowed("original")));
+    assert_ne!("original", c.cache_key("original", true));
+    g.blend.IndependentBlendEnable = true.into();
+    assert_eq!(clear_unsupported_blend(g.blend, &g.targets, &supported), (g.blend, 0));
+}
+
+#[test]
+fn polaris_sampler_only_changes_anisotropic_point_mip() {
+    for reduction in [0, 0x80, 0x100, 0x180] {
+        let f = 0x54 | reduction;
+        assert_eq!(sanitize_sampler_filter(f, true), f);
+        assert_eq!(sanitize_sampler_filter(f, false), f | 1);
+        assert_eq!(sanitize_sampler_filter(0x55 | reduction, false), 0x55 | reduction);
+        assert_eq!(sanitize_sampler_filter(0x14 | reduction, false), 0x14 | reduction);
+    }
 }

@@ -12,6 +12,7 @@ on:
       - v070-low-fps
       - v071-view-light
       - v071-crash-fixes
+      - larp-patch
   workflow_dispatch:
 permissions:
   contents: read
@@ -203,6 +204,8 @@ jobs:
         working-directory: larp
         shell: pwsh
         run: |
+          cargo test --locked -p larp-gpu --lib pipeline::host::tests
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           cargo test --locked -p larp-gpu --lib deferred_close
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           cargo test --locked -p larp-gpu --lib two_way_shape_cache_checks_identity_and_promotes_recent_shape
